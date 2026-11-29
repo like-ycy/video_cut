@@ -34,12 +34,20 @@ func Resolve() (*Paths, error) {
 	}
 }
 
+// 定位过程留两个可替换的缝：本机回归用例只隔离 PATH 是没用的——
+// macOS 下 fallbackBinDirs 仍能命中 /opt/homebrew/bin 的真实 ffmpeg，
+// 断言「缺 ffprobe」永远不成立。测试替换这两个变量即可分别覆盖两条分支。
+var (
+	lookPathFn     = exec.LookPath
+	fallbackDirsFn = fallbackBinDirs
+)
+
 // lookBinary 先按系统 PATH 解析；失败时再扫常见安装目录。
 func lookBinary(name string) (string, error) {
-	if p, err := exec.LookPath(name); err == nil {
+	if p, err := lookPathFn(name); err == nil {
 		return p, nil
 	}
-	for _, dir := range fallbackBinDirs() {
+	for _, dir := range fallbackDirsFn() {
 		candidate := filepath.Join(dir, name)
 		if isExecutable(candidate) {
 			return candidate, nil

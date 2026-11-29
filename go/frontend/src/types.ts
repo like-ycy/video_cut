@@ -13,11 +13,12 @@ export interface MediaInfo {
   audioCodecs: string[]
   audioCount: number
   subtitleCount: number
+  /** 按轨道顺序的字幕编码，导出时决定 copy / 转 mov_text / 丢弃告警。 */
+  subtitleCodecs: string[]
   chapterCount: number
   rotation: number
   sizeBytes: number
   needsProxy: boolean
-  canFastTrim: boolean
 }
 
 export interface ThumbItem {

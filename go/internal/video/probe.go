@@ -27,24 +27,64 @@ type MediaInfo struct {
 	AudioCodecs   []string `json:"audioCodecs"`
 	AudioCount    int      `json:"audioCount"`
 	SubtitleCount int      `json:"subtitleCount"`
-	ChapterCount  int      `json:"chapterCount"`
-	Rotation      int      `json:"rotation"`
-	SizeBytes     int64    `json:"sizeBytes"`
-	// NeedsProxy 为 true 时，WebView 大概率无法直接播放，需要生成预览代理。
+	// SubtitleCodecs 按轨道顺序记录字幕编码，导出时据此决定能否保留或需要转换。
+	SubtitleCodecs []string `json:"subtitleCodecs"`
+	ChapterCount   int      `json:"chapterCount"`
+	Rotation       int      `json:"rotation"`
+	SizeBytes      int64    `json:"sizeBytes"`
+	// NeedsProxy 为 true 时，WebView 无法直接播放，需要生成预览代理。
+	// 判定同时覆盖容器、视频编码与音轨编码：只有画面兼容、声音不兼容时
+	// （例如 MP4 里的 AC-3），WebView 依然播不出可用结果。
 	NeedsProxy bool `json:"needsProxy"`
-	// CanFastTrim 表示是否适合流复制（极速模式）。
-	CanFastTrim bool `json:"canFastTrim"`
 }
 
 // 可直接播放的视频编码（WebKit / WebView2 通用能力）。
+// 不含 mpeg4（MPEG-4 Part 2，DivX/XviD 那一类）：WebView 不认，
+// 以前把它列进来会让这类 mp4 被误判成能直接播。
 var playableCodecs = map[string]bool{
 	"h264": true, "avc1": true, "hevc": true, "hvc1": true, "hev1": true,
-	"vp8": true, "vp9": true, "av01": true, "av1": true, "mpeg4": true,
+	"vp8": true, "vp9": true, "av01": true, "av1": true,
 }
 
-// 可直接播放的容器。
+// 可直接播放的容器（format_name 的任意一段命中即可）。
 var playableContainers = map[string]bool{
 	"mp4": true, "mov": true, "m4v": true, "webm": true, "isom": true, "quicktime": true,
+}
+
+// audioCodecPlayable 判断单条音轨能否被 WebView 直接解码。
+//
+// aac / mp3 在 MP4 与 WebM 里都稳；opus / vorbis 只有 WebM 侧有保证。
+// AC-3、E-AC-3、DTS、TrueHD、FLAC、PCM、MP2 一律当作不能直接播——
+// 画面兼容但声音不兼容，用户看到的是「能打开、没声音」，比播不了更难排查。
+func audioCodecPlayable(codec, ext string) bool {
+	switch strings.ToLower(codec) {
+	case "aac", "mp3":
+		return true
+	case "opus", "vorbis":
+		return ext == "webm"
+	default:
+		return false
+	}
+}
+
+// containerPlayable 判断容器能否被 WebView 打开。
+//
+// 必须带扩展名进来：mkv 与 webm 的 format_name 都是 "matroska,webm"，
+// 只看 format_name 会把 .webm（VP9/Opus，WebView 能播）也判成需要代理，
+// 白转一整路；反之 .mkv 也得单独挡掉。
+func containerPlayable(format, ext string) bool {
+	if ext == "mkv" {
+		return false
+	}
+	if ext == "webm" {
+		return true
+	}
+	for _, name := range strings.Split(format, ",") {
+		if playableContainers[strings.TrimSpace(strings.ToLower(name))] {
+			return true
+		}
+	}
+	return false
 }
 
 // sideData 用于读取旋转信息。
@@ -105,13 +145,14 @@ func Probe(ctx context.Context, file string) (*MediaInfo, error) {
 	}
 
 	mi := &MediaInfo{
-		Path:         file,
-		Name:         filepath.Base(file),
-		Ext:          strings.ToLower(strings.TrimPrefix(filepath.Ext(file), ".")),
-		Format:       primaryFormat(po.Format.FormatName),
-		SizeBytes:    info.Size(),
-		ChapterCount: len(po.Chapters),
-		AudioCodecs:  []string{},
+		Path:           file,
+		Name:           filepath.Base(file),
+		Ext:            strings.ToLower(strings.TrimPrefix(filepath.Ext(file), ".")),
+		Format:         primaryFormat(po.Format.FormatName),
+		SizeBytes:      info.Size(),
+		ChapterCount:   len(po.Chapters),
+		AudioCodecs:    []string{},
+		SubtitleCodecs: []string{},
 	}
 
 	hasVideo := false
@@ -137,6 +178,9 @@ func Probe(ctx context.Context, file string) (*MediaInfo, error) {
 			}
 		case "subtitle":
 			mi.SubtitleCount++
+			if s.CodecName != "" {
+				mi.SubtitleCodecs = append(mi.SubtitleCodecs, s.CodecName)
+			}
 		}
 	}
 
@@ -151,8 +195,17 @@ func Probe(ctx context.Context, file string) (*MediaInfo, error) {
 		return nil, fmt.Errorf("无法读取该视频的时长，文件可能已损坏")
 	}
 
-	mi.NeedsProxy = !playableContainers[mi.Format] || !playableCodecs[mi.VideoCodec]
-	mi.CanFastTrim = true
+	mi.NeedsProxy = !containerPlayable(mi.Format, mi.Ext) || !playableCodecs[strings.ToLower(mi.VideoCodec)]
+	if !mi.NeedsProxy {
+		// 容器与画面都兼容时，音轨仍可能不兼容（AC-3/DTS/FLAC…），
+		// 这种情况 WebView 会「能打开但没声音」，同样要出代理。
+		for _, codec := range mi.AudioCodecs {
+			if !audioCodecPlayable(codec, mi.Ext) {
+				mi.NeedsProxy = true
+				break
+			}
+		}
+	}
 	return mi, nil
 }
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -37,6 +38,10 @@ type Request struct {
 	VideoCodec    string `json:"videoCodec"`
 	AudioCodec    string `json:"audioCodec"`
 	SubtitleCount int    `json:"subtitleCount"`
+	// SubtitleCodecs 按轨道顺序记录字幕编码，决定能 copy、能转 mov_text、
+	// 还是只能丢弃并告警。老调用方不传时按「数量有、编码未知」处理。
+	SubtitleCodecs []string `json:"subtitleCodecs"`
+	ChapterCount   int      `json:"chapterCount"`
 }
 
 // Result 是导出成功后的结果。
@@ -66,8 +71,8 @@ func Run(ctx context.Context, req Request, onProgress func(Progress)) (*Result, 
 	if fsutil.SameFile(req.Src, req.Output) {
 		return nil, fmt.Errorf("不能覆盖原文件，请另选文件名")
 	}
-	if req.End-req.Start < 1 {
-		return nil, fmt.Errorf("保留时长至少需要 1 秒")
+	if err := normalizeRequest(&req); err != nil {
+		return nil, err
 	}
 
 	paths, err := ffmpeg.Resolve()
@@ -149,6 +154,43 @@ func Run(ctx context.Context, req Request, onProgress func(Progress)) (*Result, 
 	}, nil
 }
 
+// normalizeRequest 集中校验并归一化导出参数。
+//
+// 以前这里只判断 End-Start < 1：NaN 能穿过去（NaN 的比较恒为 false），
+// 负起点也不会被拦——fmtTS 只把 -ss 钳到 0，时长仍按原负起点算，
+// 成片会比所选区间多出一段。模式白名单也放在这里，避免 app 层与导出层
+// 各自 fallback（一层当 fast、一层当 exact）。
+func normalizeRequest(req *Request) error {
+	switch req.Mode {
+	case ModeFast, ModeExact:
+	case "":
+		// 老调用方不传模式时保持此前的默认语义：非 exact 即 fast，
+		// 但不接受拼错的值，免得静默变成另一种裁剪方式。
+		req.Mode = ModeFast
+	default:
+		return fmt.Errorf("不支持的导出模式: %s", req.Mode)
+	}
+	if !isFinite(req.Start) || !isFinite(req.End) {
+		return fmt.Errorf("裁剪时间无效")
+	}
+	if req.Start < 0 {
+		// 负起点钳到 0 而不是报错：时间轴拖动偶尔会算出 -0.x 秒，
+		// 钳位后时长与实际起点一致，不会再多导出一段。
+		req.Start = 0
+	}
+	if req.End <= req.Start {
+		return fmt.Errorf("终点必须晚于起点")
+	}
+	if req.End-req.Start < 1 {
+		return fmt.Errorf("保留时长至少需要 1 秒")
+	}
+	return nil
+}
+
+func isFinite(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
 // runFast 极速模式：默认流复制，不重编码。
 // 源为 H.264 + AAC 时先尝试混合裁剪（见 runSmart）：纯复制必须从起点之前的关键帧
 // 开始，成片会多带一段内容，部分播放器（PotPlayer 硬解等）在这类文件上快进会卡在一帧；
@@ -157,6 +199,11 @@ func runFast(ctx context.Context, paths ffmpeg.Paths, req Request, out string, d
 	if smartEligible(req) {
 		err := runSmart(ctx, paths, req, out, ext)
 		if err == nil {
+			// 混合裁剪走的是 TS 中间文件拼接，章节与字幕都带不过去。
+			// 字幕在 smartEligible 已经挡掉，章节只能在这里说明。
+			if req.ChapterCount > 0 {
+				*warnings = append(*warnings, "章节信息未保留（混合裁剪以 TS 片段拼接）")
+			}
 			return nil
 		}
 		if ctx.Err() != nil {
@@ -370,6 +417,93 @@ func needsFastStart(ext string) bool {
 	return ext == "mp4" || ext == "mov" || ext == "m4v"
 }
 
+// chapterCapable 判断容器能否承载章节。
+func chapterCapable(ext string) bool {
+	return ext == "mkv" || needsFastStart(ext)
+}
+
+// subtitleTextCodecs 是可以转成 MP4 mov_text 的文本字幕编码。
+// 位图字幕（PGS / DVD sub）不在其中：mov_text 装不了，只能明确告知丢弃。
+var subtitleTextCodecs = map[string]bool{
+	"subrip": true, "srt": true, "ass": true, "ssa": true,
+	"webvtt": true, "mov_text": true, "text": true,
+	"subviewer": true, "microdvd": true,
+}
+
+// exactSubtitleArgs 计算精准模式的字幕映射参数，并把因此产生的变化写进警告。
+//
+// 三种结局：
+//   - MKV：能 copy 的一律 copy（MKV 极宽容，只有 mov_text 装不进去）；
+//   - MP4/MOV/M4V：文本字幕统一转 mov_text，样式会丢，按需告警；
+//   - 其它容器（webm/avi/ts/flv/wmv）：不承载字幕，明确告知丢弃。
+//
+// 以前只有 MKV 分支有 -map 0:s?，其余容器静默丢掉字幕，返回的 warnings 还是空数组。
+func exactSubtitleArgs(req Request, ext string) ([]string, []string) {
+	if req.SubtitleCount <= 0 {
+		return nil, nil
+	}
+	// 只有数量、没有编码（老调用方或 probe 未给出）：沿用最保守的老行为。
+	if len(req.SubtitleCodecs) == 0 {
+		if ext == "mkv" {
+			return []string{"-map", "0:s?", "-c:s", "copy"}, nil
+		}
+		return nil, []string{"字幕未保留（该输出格式不支持内嵌字幕）"}
+	}
+	if len(req.SubtitleCodecs) != req.SubtitleCount {
+		// 编码清单不完整时不敢猜哪条能留，按整体不支持处理。
+		if ext == "mkv" {
+			return []string{"-map", "0:s?", "-c:s", "copy"}, nil
+		}
+		return nil, []string{"字幕未保留（无法确认字幕格式是否兼容该输出）"}
+	}
+
+	keep := make([]int, 0, len(req.SubtitleCodecs))
+	dropped, converted := 0, 0
+	for i, codec := range req.SubtitleCodecs {
+		c := strings.ToLower(codec)
+		if ext == "mkv" {
+			if c != "mov_text" {
+				keep = append(keep, i)
+			} else {
+				dropped++
+			}
+			continue
+		}
+		if needsFastStart(ext) && subtitleTextCodecs[c] {
+			keep = append(keep, i)
+			if c != "mov_text" {
+				converted++
+			}
+			continue
+		}
+		dropped++
+	}
+
+	args := make([]string, 0, len(keep)*2+2)
+	for _, i := range keep {
+		args = append(args, "-map", fmt.Sprintf("0:s:%d", i))
+	}
+	var warnings []string
+	if len(keep) > 0 {
+		if ext == "mkv" {
+			args = append(args, "-c:s", "copy")
+		} else {
+			args = append(args, "-c:s", "mov_text")
+		}
+	}
+	if converted > 0 {
+		warnings = append(warnings, "字幕已转为 mov_text，样式可能丢失")
+	}
+	if dropped > 0 {
+		if needsFastStart(ext) {
+			warnings = append(warnings, fmt.Sprintf("%d 条图形字幕未保留（MP4/MOV 只支持文本字幕）", dropped))
+		} else {
+			warnings = append(warnings, fmt.Sprintf("%d 条字幕未保留（该输出格式不支持内嵌字幕）", dropped))
+		}
+	}
+	return args, warnings
+}
+
 // runExact 精准模式：固定高质量重编码，严格按所选时间裁剪。
 func runExact(ctx context.Context, bin string, req Request, out string, duration float64, ext string,
 	warnings *[]string, onProgress func(Progress)) error {
@@ -384,9 +518,15 @@ func runExact(ctx context.Context, bin string, req Request, out string, duration
 		"-map_metadata", "0",
 	}
 
-	// MKV 可以保留字幕轨；MP4/MOV 不支持大多数字幕格式，明确提示
-	if ext == "mkv" {
-		args = append(args, "-map", "0:s?", "-c:s", "copy", "-map_chapters", "0")
+	// 字幕与章节：能留的留、能转的转，留不下的必须写进 warnings。
+	// 以前只在 MKV 里映射字幕，MP4/MOV 直接丢掉且不吭声，用户以为保住了。
+	subArgs, subWarnings := exactSubtitleArgs(req, ext)
+	args = append(args, subArgs...)
+	*warnings = append(*warnings, subWarnings...)
+	if req.ChapterCount > 0 && chapterCapable(ext) {
+		args = append(args, "-map_chapters", "0")
+	} else if req.ChapterCount > 0 {
+		*warnings = append(*warnings, "章节信息未保留（该输出格式不支持章节）")
 	}
 
 	if needsFastStart(ext) {
@@ -444,21 +584,40 @@ func readProgress(r io.Reader, totalDur float64, onProgress func(Progress)) {
 	}
 }
 
-// readableError 把 FFmpeg 错误转成一行可读原因。
+// readable 是「一句人话 + 原始错误链」的包装。
+// Error() 只返回给用户看的那句，Unwrap 保留 *ffmpeg.Error，
+// 这样 UI 的提示干净，技术详情仍由 ffmpeg.OutputOf 取得到。
+type readable struct {
+	msg string
+	err error
+}
+
+func (e *readable) Error() string { return e.msg }
+func (e *readable) Unwrap() error { return e.err }
+
+// readableError 把 FFmpeg 错误转成一行可读原因，同时保留原始错误链。
+//
+// 以前这里造一个全新 error，原始 *ffmpeg.Error 被丢掉，app.go 靠
+// ffmpeg.OutputOf(err) 取的「技术详情」永远是空串。也不能简单用 %w 拼后缀：
+// 那会把 "exit status 1" 之类贴到用户看到的提示后面。
 func readableError(err error) error {
 	detail := ffmpeg.OutputOf(err)
-	lower := strings.ToLower(detail + err.Error())
+	lower := strings.ToLower(detail + " " + err.Error())
 	switch {
-	case strings.Contains(lower, "no space left"), strings.Contains(lower, "disk"):
-		return fmt.Errorf("裁剪失败，磁盘空间不足")
+	// 只看明确的 ENOSPC 文案：以前还匹配裸 "disk"，/Volumes/Disk2/... 这种
+	// 路径会被误报成磁盘空间不足，把真正的问题盖掉。
+	case strings.Contains(lower, "no space left"),
+		strings.Contains(lower, "not enough space"),
+		strings.Contains(lower, "disk full"):
+		return &readable{"裁剪失败，磁盘空间不足", err}
 	case strings.Contains(lower, "permission"), strings.Contains(lower, "denied"):
-		return fmt.Errorf("裁剪失败，没有写入该位置的权限")
+		return &readable{"裁剪失败，没有写入该位置的权限", err}
 	case strings.Contains(lower, "invalid data"), strings.Contains(lower, "error while decoding"):
-		return fmt.Errorf("裁剪失败，视频数据有问题")
+		return &readable{"裁剪失败，视频数据有问题", err}
 	case strings.Contains(lower, "exit status 1"):
-		return fmt.Errorf("裁剪失败，FFmpeg 无法处理该视频")
+		return &readable{"裁剪失败，FFmpeg 无法处理该视频", err}
 	default:
-		return fmt.Errorf("裁剪失败，请重试或改用精准模式")
+		return &readable{"裁剪失败，请重试或改用精准模式", err}
 	}
 }
 

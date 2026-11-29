@@ -1,8 +1,8 @@
 package ffmpeg
 
 import (
-	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os/exec"
 )
@@ -10,7 +10,7 @@ import (
 // Process 是带 stderr 捕获的已启动进程。
 type Process struct {
 	cmd    *exec.Cmd
-	stderr bytes.Buffer
+	stderr *tailBuffer
 }
 
 // Start 启动一个可从 stdout 读取进度的进程（用于 ffmpeg -progress pipe:1）。
@@ -20,8 +20,8 @@ func Start(ctx context.Context, bin string, args []string) (*Process, io.ReadClo
 	if err != nil {
 		return nil, nil, err
 	}
-	process := &Process{cmd: cmd}
-	cmd.Stderr = &process.stderr
+	process := &Process{cmd: cmd, stderr: newTailBuffer()}
+	cmd.Stderr = process.stderr
 	if err := cmd.Start(); err != nil {
 		return nil, nil, err
 	}
@@ -42,8 +42,8 @@ func (p *Process) Wait(ctx context.Context) error {
 // Run 执行 ffmpeg / ffprobe 并等待结束，返回组合后的错误输出（用于技术详情）。
 func Run(ctx context.Context, bin string, args []string) error {
 	cmd := Command(ctx, bin, args...)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	stderr := newTailBuffer()
+	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -56,8 +56,8 @@ func Run(ctx context.Context, bin string, args []string) error {
 // Output 执行 ffprobe 并返回其标准输出（用于读取关键帧、时长等信息）。
 func Output(ctx context.Context, bin string, args ...string) ([]byte, error) {
 	cmd := Command(ctx, bin, args...)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	stderr := newTailBuffer()
+	cmd.Stderr = stderr
 	out, err := cmd.Output()
 	if err != nil {
 		if ctx.Err() != nil {
@@ -83,8 +83,12 @@ func (e *Error) Error() string {
 func (e *Error) Unwrap() error { return e.Err }
 
 // OutputOf 从错误中提取 FFmpeg 原始输出，供"技术详情"展示。
+//
+// 必须用 errors.As 而不是裸类型断言：调用方会把 *Error 包进自己的业务错误
+// （%w 包装），裸断言只能在顶层拿到 *Error，包装一层就永远返回空串。
 func OutputOf(err error) string {
-	if e, ok := err.(*Error); ok {
+	var e *Error
+	if errors.As(err, &e) {
 		return e.Output
 	}
 	return ""

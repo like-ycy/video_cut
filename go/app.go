@@ -446,9 +446,16 @@ func (a *App) ExportVideo(mode string, start, end float64) (string, error) {
 		return "", fmt.Errorf("正在导出，请稍候")
 	}
 
-	m := export.ModeFast
-	if mode == "exact" {
+	// 模式白名单与导出层保持一致：以前这里是「不是 exact 就当 fast」，
+	// 而 export.Run 是「不是 fast 就当 exact」，拼错的值会静默换成另一种裁剪方式。
+	var m export.Mode
+	switch mode {
+	case "exact":
 		m = export.ModeExact
+	case "fast", "":
+		m = export.ModeFast
+	default:
+		return "", fmt.Errorf("不支持的导出模式: %s", mode)
 	}
 
 	src := a.media.Original()
@@ -537,14 +544,16 @@ func (a *App) ExportVideo(mode string, start, end float64) (string, error) {
 			audioCodec = info.AudioCodecs[0]
 		}
 		req := export.Request{
-			Src:           src,
-			Mode:          m,
-			Start:         start,
-			End:           end,
-			Output:        final,
-			VideoCodec:    info.VideoCodec,
-			AudioCodec:    audioCodec,
-			SubtitleCount: info.SubtitleCount,
+			Src:            src,
+			Mode:           m,
+			Start:          start,
+			End:            end,
+			Output:         final,
+			VideoCodec:     info.VideoCodec,
+			AudioCodec:     audioCodec,
+			SubtitleCount:  info.SubtitleCount,
+			SubtitleCodecs: info.SubtitleCodecs,
+			ChapterCount:   info.ChapterCount,
 		}
 
 		var onProg func(export.Progress)

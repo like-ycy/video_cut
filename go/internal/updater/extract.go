@@ -30,14 +30,63 @@ func extractUpdatePackage(pkgPath, destDir string) error {
 	}
 }
 
+// extractAttempt 是一次「调系统工具解压」的尝试。
+type extractAttempt struct {
+	bin  string
+	args []string
+}
+
+// runAttempts 依次尝试各系统工具，每次尝试前清空目标目录；任一成功即返回 true。
+//
+// 必须先清空：ditto 解了一半失败、接着 unzip 在同一个半成品目录里继续，
+// 得到的树是两次解压叠加的结果，既不是旧包也不是新包。失败后污染目录
+// 继续回退，比直接失败更危险。
+func runAttempts(destDir string, attempts []extractAttempt) (bool, error) {
+	for _, a := range attempts {
+		if err := resetDir(destDir); err != nil {
+			return false, err
+		}
+		cmd := exec.Command(a.bin, a.args...)
+		if err := cmd.Run(); err == nil {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// resetDir 清空目录内容但保留目录本身。
+func resetDir(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return os.MkdirAll(dir, 0o755)
+		}
+		return err
+	}
+	for _, e := range entries {
+		if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // extractTarGz 解压 tar.gz 到 destDir。
 // 优先使用系统 tar，以更好保留 macOS .app 的权限与符号链接；失败时回退到纯 Go 解压。
 func extractTarGz(pkgPath, destDir string) error {
+	var attempts []extractAttempt
 	if tarPath, err := exec.LookPath("tar"); err == nil {
-		cmd := exec.Command(tarPath, "-xzf", pkgPath, "-C", destDir)
-		if err := cmd.Run(); err == nil {
-			return nil
-		}
+		attempts = append(attempts, extractAttempt{tarPath, []string{"-xzf", pkgPath, "-C", destDir}})
+	}
+	ok, err := runAttempts(destDir, attempts)
+	if err != nil {
+		return err
+	}
+	if ok {
+		return nil
+	}
+	if err := resetDir(destDir); err != nil {
+		return err
 	}
 	return extractTarGzGo(pkgPath, destDir)
 }
@@ -72,11 +121,14 @@ func extractTarGzGo(pkgPath, destDir string) error {
 
 		switch hdr.Typeflag {
 		case tar.TypeDir:
+			if err := ensureParentInside(destDir, target); err != nil {
+				return err
+			}
 			if err := os.MkdirAll(target, os.FileMode(hdr.Mode)); err != nil {
 				return err
 			}
 		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			if err := ensureParentInside(destDir, target); err != nil {
 				return err
 			}
 			out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode))
@@ -91,8 +143,13 @@ func extractTarGzGo(pkgPath, destDir string) error {
 				return err
 			}
 		case tar.TypeSymlink:
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			if err := ensureParentInside(destDir, target); err != nil {
 				return err
+			}
+			// 链接目标必须在解压目录内，否则后续条目能借它写到目录外。
+			// 合法的 .app framework 相对链接（../Frameworks/...）解析后仍在根内，照旧允许。
+			if !linkWithinRoot(destDir, target, hdr.Linkname) {
+				return fmt.Errorf("更新包里的符号链接指向解压目录之外: %s -> %s", hdr.Name, hdr.Linkname)
 			}
 			_ = os.Remove(target)
 			if err := os.Symlink(hdr.Linkname, target); err != nil {
@@ -108,26 +165,28 @@ func extractTarGzGo(pkgPath, destDir string) error {
 // extractZip 解压 zip 到 destDir。
 // 优先系统工具以更好还原权限与符号链接；失败时回退到 Go archive/zip。
 func extractZip(pkgPath, destDir string) error {
+	var attempts []extractAttempt
 	// macOS：ditto 对 .app 内符号链接/扩展属性最稳妥
 	if ditto, err := exec.LookPath("ditto"); err == nil {
-		cmd := exec.Command(ditto, "-x", "-k", pkgPath, destDir)
-		if err := cmd.Run(); err == nil {
-			return nil
-		}
+		attempts = append(attempts, extractAttempt{ditto, []string{"-x", "-k", pkgPath, destDir}})
 	}
 	// 常见系统 unzip
 	if unzip, err := exec.LookPath("unzip"); err == nil {
-		cmd := exec.Command(unzip, "-qq", "-o", pkgPath, "-d", destDir)
-		if err := cmd.Run(); err == nil {
-			return nil
-		}
+		attempts = append(attempts, extractAttempt{unzip, []string{"-qq", "-o", pkgPath, "-d", destDir}})
 	}
 	// Windows / 部分环境的 bsdtar 也能解 zip
 	if tarPath, err := exec.LookPath("tar"); err == nil {
-		cmd := exec.Command(tarPath, "-xf", pkgPath, "-C", destDir)
-		if err := cmd.Run(); err == nil {
-			return nil
-		}
+		attempts = append(attempts, extractAttempt{tarPath, []string{"-xf", pkgPath, "-C", destDir}})
+	}
+	ok, err := runAttempts(destDir, attempts)
+	if err != nil {
+		return err
+	}
+	if ok {
+		return nil
+	}
+	if err := resetDir(destDir); err != nil {
+		return err
 	}
 	return extractZipGo(pkgPath, destDir)
 }
@@ -147,6 +206,9 @@ func extractZipGo(pkgPath, destDir string) error {
 
 		mode := f.Mode()
 		if f.FileInfo().IsDir() {
+			if err := ensureParentInside(destDir, target); err != nil {
+				return err
+			}
 			if err := os.MkdirAll(target, 0o755); err != nil {
 				return err
 			}
@@ -154,7 +216,7 @@ func extractZipGo(pkgPath, destDir string) error {
 		}
 
 		if mode&fs.ModeSymlink != 0 {
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			if err := ensureParentInside(destDir, target); err != nil {
 				return err
 			}
 			rc, err := f.Open()
@@ -166,6 +228,9 @@ func extractZipGo(pkgPath, destDir string) error {
 			if err != nil {
 				return err
 			}
+			if !linkWithinRoot(destDir, target, string(linkTarget)) {
+				return fmt.Errorf("更新包里的符号链接指向解压目录之外: %s -> %s", f.Name, linkTarget)
+			}
 			_ = os.Remove(target)
 			if err := os.Symlink(string(linkTarget), target); err != nil {
 				return err
@@ -173,7 +238,7 @@ func extractZipGo(pkgPath, destDir string) error {
 			continue
 		}
 
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		if err := ensureParentInside(destDir, target); err != nil {
 			return err
 		}
 		perm := mode.Perm()
@@ -213,4 +278,52 @@ func safeJoin(base, name string) (string, error) {
 		return "", fmt.Errorf("非法压缩包路径: %s", name)
 	}
 	return target, nil
+}
+
+// lexicalWithin 只做字面比较，不跟随符号链接。
+func lexicalWithin(root, target string) bool {
+	cleanRoot := filepath.Clean(root)
+	cleanTarget := filepath.Clean(target)
+	return cleanTarget == cleanRoot ||
+		strings.HasPrefix(cleanTarget, cleanRoot+string(filepath.Separator))
+}
+
+// linkWithinRoot 判断符号链接「会指向哪里」，按链接所在目录解析成绝对路径后再比对。
+//
+// 只做字面解析、不要求目标已存在：更新包里 Versions/Current -> A 这种链接，
+// 目标可能排在后面的条目里，先 EvalSymlinks 会把合法链接也拒掉。
+func linkWithinRoot(root, linkPath, linkTarget string) bool {
+	if strings.TrimSpace(linkTarget) == "" {
+		return false
+	}
+	if filepath.IsAbs(linkTarget) {
+		return lexicalWithin(root, linkTarget)
+	}
+	return lexicalWithin(root, filepath.Join(filepath.Dir(linkPath), filepath.FromSlash(linkTarget)))
+}
+
+// ensureParentInside 在创建条目之前，确认父目录解析符号链接后仍在 root 内。
+//
+// safeJoin 只能拦住字面上的 ../。真正的逃逸来自「先建链接再写文件」：
+// 压缩包里放 escape -> ../outside，再放 escape/proof.txt，字面路径完全合法，
+// 但 os.OpenFile 会顺着 escape 写到目标目录之外。父目录此刻已经存在，
+// 所以这里可以安心用 EvalSymlinks 拿真实路径。
+func ensureParentInside(root, target string) error {
+	parent := filepath.Dir(target)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return err
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return fmt.Errorf("无法解析解压目录: %w", err)
+	}
+	resolvedParent, err := filepath.EvalSymlinks(parent)
+	if err != nil {
+		return fmt.Errorf("无法解析条目父目录: %w", err)
+	}
+	if resolvedParent != resolvedRoot &&
+		!strings.HasPrefix(resolvedParent, resolvedRoot+string(filepath.Separator)) {
+		return fmt.Errorf("压缩包条目写到解压目录之外: %s", target)
+	}
+	return nil
 }

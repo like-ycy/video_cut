@@ -50,6 +50,7 @@ jobs:
         with:
           go-version-file: go/go.mod
           cache: true
+          cache-dependency-path: go/go.sum
 
       - uses: actions/setup-node@v7
         with:
@@ -60,7 +61,11 @@ jobs:
       - name: Install Wails CLI
         shell: bash
         run: |
-          go install github.com/wailsapp/wails/v2/cmd/wails@latest
+          # 版本跟 go.mod 走，不再用 @latest：CLI 与模块版本漂移时
+          # 生成的前端绑定与 go.sum 里的运行时不匹配，出错点只在构建末尾。
+          wails_version="$(cd go && go list -m -f '{{.Version}}' github.com/wailsapp/wails/v2)"
+          [ -n "$wails_version" ] || { echo "无法从 go.mod 读出 wails 版本"; exit 1; }
+          go install "github.com/wailsapp/wails/v2/cmd/wails@${wails_version}"
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
       - name: Build (macOS)
@@ -83,13 +88,16 @@ jobs:
           test -f "$asset" || { echo "缺少归档：$asset"; ls -R dist/release; exit 1; }
 
           names="$(unzip -Z1 "$asset" 2>/dev/null || python3 -c 'import zipfile,sys;print("\n".join(zipfile.ZipFile(sys.argv[1]).namelist()))' "$asset")"
+          # 判定不走管道：`echo "$names" | grep -q` 里 grep 一命中就退出，
+          # 写端（shell 内建 echo）被 SIGPIPE 顶成 141，pipefail 下整条命令失败，
+          # 归档其实没问题也会中断发版。here-string 没有写端进程，不会出现 141。
           if [ "${{ matrix.goos }}" = "darwin" ]; then
-            echo "$names" | grep -q "^videocut\.app/Contents/MacOS/videocut$" ||
-              { echo "归档里没有 .app 内的可执行文件"; echo "$names" | head -20; exit 1; }
+            grep -q "^videocut\.app/Contents/MacOS/videocut$" <<<"$names" ||
+              { echo "归档里没有 .app 内的可执行文件"; printf '%s\n' "${names:0:800}"; exit 1; }
           else
-            echo "$names" | grep -qx "videocut.exe" || { echo "归档根缺少 videocut.exe"; exit 1; }
+            grep -qx "videocut.exe" <<<"$names" || { echo "归档根缺少 videocut.exe"; exit 1; }
           fi
-          stray="$(echo "$names" | grep -v "^videocut" || true)"
+          stray="$(grep -v "^videocut" <<<"$names" || true)"
           if [ -n "$stray" ]; then echo "归档顶层出现多余条目：$stray"; exit 1; fi
 
       - uses: actions/upload-artifact@v7

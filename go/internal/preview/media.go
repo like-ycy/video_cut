@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"videocut/internal/ffmpeg"
+	"videocut/internal/video"
 )
 
 // Server 同时承担两件事：记住当前视频，以及处理 /media/* 请求。
@@ -157,7 +158,7 @@ func (s *Server) serveThumb(w http.ResponseWriter, r *http.Request) {
 }
 
 // BuildProxy 为 WebView 无法直接播放的视频生成预览代理。
-// 优先快速重封装（不重编码），失败则生成低清 H.264 代理。
+// 优先快速重封装（视频流复制），失败或产物仍不可播时再生成低清 H.264 代理。
 // 返回生成的文件路径；返回空串表示无需代理。
 func BuildProxy(ctx context.Context, src, outDir string) (string, error) {
 	paths, err := ffmpeg.Resolve()
@@ -171,18 +172,25 @@ func BuildProxy(ctx context.Context, src, outDir string) (string, error) {
 	out := filepath.Join(outDir, "preview.mp4")
 	_ = os.Remove(out)
 
-	// 第一次尝试：只换容器，不重编码，速度接近复制
+	// 第一次尝试：视频流复制，音轨统一转 AAC。
+	//
+	// 以前这里是 `-c copy` 全带走：MPEG-2 塞进 MP4 也算「成功」，播不了；
+	// MKV 里的 AC-3 原样搬进 MP4，一样没声音。视频复制已经省下最贵的解码，
+	// 音轨重编码可以忽略不计，换来「产出来的一定能播」。
 	remux := ffmpeg.Run(ctx, paths.FFmpeg, []string{
 		"-y", "-i", src,
 		"-map", "0:v:0", "-map", "0:a?",
-		"-c", "copy", "-movflags", "+faststart", out,
+		"-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+		"-movflags", "+faststart", out,
 	})
-	if remux == nil && fileOK(out) {
-		return out, nil
-	}
 	if ctx.Err() != nil {
 		_ = os.Remove(out)
 		return "", ctx.Err()
+	}
+	// 退出码 0 不等于能播：重封装成功但视频编码不在白名单（典型是 MPEG-2/MP4）
+	// 时，必须落到转码分支，否则代理等于白生成。
+	if remux == nil && proxyPlayable(ctx, out) {
+		return out, nil
 	}
 
 	// 第二次尝试：低清重编码，保证一定能预览
@@ -202,11 +210,28 @@ func BuildProxy(ctx context.Context, src, outDir string) (string, error) {
 		}
 		return "", fmt.Errorf("无法生成预览画面，但可以继续裁剪")
 	}
-	if !fileOK(out) {
+	if !proxyPlayable(ctx, out) {
 		_ = os.Remove(out)
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
 		return "", fmt.Errorf("无法生成预览画面，但可以继续裁剪")
 	}
 	return out, nil
+}
+
+// proxyPlayable 用开片时同一套白名单复检代理产物：容器、视频编码、音轨编码
+// 三项都通过才算「能播」。只看「文件存在且非空」会把 MPEG-2/MP4 这种
+// 重封装成功的残次品当成可用代理返回给前端。
+func proxyPlayable(ctx context.Context, path string) bool {
+	if !fileOK(path) {
+		return false
+	}
+	mi, err := video.Probe(ctx, path)
+	if err != nil {
+		return false
+	}
+	return !mi.NeedsProxy && mi.Duration > 0
 }
 
 // fileOK 判断文件存在且非空。
