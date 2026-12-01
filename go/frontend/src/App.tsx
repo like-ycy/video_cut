@@ -9,7 +9,6 @@ import Player from './components/Player'
 import ThumbTimeline from './components/ThumbTimeline'
 import TimeCodeRow from './components/TimeCodeRow'
 import TopBar from './components/TopBar'
-import UpdateModal from './components/UpdateModal'
 import { CircleAlert } from 'lucide-react'
 import type {
   ExportFailure,
@@ -18,23 +17,14 @@ import type {
   MediaInfo,
   ThumbItem,
   TrimMode,
-  UpdateInfo,
-  UpdateProgress,
-  UpdateState,
 } from './types'
 import {
-  ApplyUpdateAndRestart,
   CancelExport,
-  CancelUpdateDownload,
-  CheckUpdate,
   ClearMedia,
   CurrentMediaURL,
-  DownloadUpdate,
   ExportVideo,
   GetAppVersion,
-  GetPendingUpdate,
   OpenPath,
-  OpenURL,
   OpenVideoDialog,
   RevealInFolder,
 } from '../wailsjs/go/main/App'
@@ -120,39 +110,11 @@ export default function App() {
 
   // ---- 软件更新状态 ----
   const [appVersion, setAppVersion] = useState('')
-  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null)
-  const [updateModalOpen, setUpdateModalOpen] = useState(false)
-  const [updateStatus, setUpdateStatus] = useState<UpdateState>('prompt')
-  const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null)
-  const [updateError, setUpdateError] = useState('')
   const [toastMessage, setToastMessage] = useState('')
 
   // ---- 后端事件 ----
   useEffect(() => {
     GetAppVersion().then((v) => setAppVersion(v)).catch(() => undefined)
-
-    const offUpdateAvail = EventsOn('update:available', (info: UpdateInfo) => {
-      setUpdateInfo(info)
-      setUpdateStatus('prompt')
-      setUpdateModalOpen(true)
-    })
-    const offUpdateProg = EventsOn('update:progress', (prog: UpdateProgress) => {
-      setUpdateProgress(prog)
-      setUpdateStatus('downloading')
-    })
-    const offUpdateDone = EventsOn('update:done', () => {
-      setUpdateStatus('downloaded')
-    })
-    const offUpdateFail = EventsOn('update:failed', (err: string) => {
-      setUpdateError(err || '更新发生错误')
-      setUpdateStatus('failed')
-    })
-    GetPendingUpdate().then((info) => {
-      if (!info?.hasUpdate) return
-      setUpdateInfo(info)
-      setUpdateStatus('prompt')
-      setUpdateModalOpen(true)
-    }).catch(() => undefined)
 
     const offOpened = EventsOn('video:opened', (payload: OpenedEvent) => {
       if (!payload || typeof payload.seq !== 'number') return
@@ -268,10 +230,10 @@ export default function App() {
     window.addEventListener('dragend', onDrop)
 
     return () => {
-      offUpdateAvail?.()
-      offUpdateProg?.()
-      offUpdateDone?.()
-      offUpdateFail?.()
+
+
+
+
       offOpened?.()
       offFailed?.()
       offReady?.()
@@ -380,53 +342,7 @@ export default function App() {
   }, [])
 
   // ---- 软件更新处理 ----
-  const handleCheckUpdate = useCallback(async () => {
-    setUpdateError('')
-    try {
-      const info = await CheckUpdate()
-      if (info && info.hasUpdate) {
-        setUpdateInfo(info)
-        setUpdateStatus('prompt')
-        setUpdateModalOpen(true)
-      } else {
-        const ver = (info?.currentVersion || appVersion || '当前版本')
-        setToastMessage(`当前已是最新版本 (${ver})`)
-        setTimeout(() => setToastMessage(''), 3000)
-      }
-    } catch (e) {
-      setOpenError('检查更新失败: ' + String(e))
-    }
-  }, [appVersion])
-
-  const handleStartDownload = useCallback((useProxy: boolean) => {
-    setUpdateError('')
-    setUpdateProgress(null)
-    setUpdateStatus('downloading')
-    DownloadUpdate(useProxy).catch((err) => {
-      setUpdateError(String(err))
-      setUpdateStatus('failed')
-    })
-  }, [])
-
-  const handleCancelDownload = useCallback(() => {
-    CancelUpdateDownload().catch(() => undefined)
-    setUpdateStatus('prompt')
-  }, [])
-
-  const handleApplyAndRestart = useCallback(async () => {
-    try {
-      await ApplyUpdateAndRestart()
-    } catch (err) {
-      setUpdateError(String(err))
-      setUpdateStatus('failed')
-    }
-  }, [])
-
-  const handleOpenBrowser = useCallback((url: string) => {
-    if (url) {
-      OpenURL(url).catch(() => undefined)
-    }
-  }, [])
+  const handleCheckUpdate = useCallback(async () => { await (window as any).openUpdateCenter?.() }, [])
 
   return (
     <div className="relative flex h-screen flex-col overflow-hidden bg-background text-foreground">
@@ -435,7 +351,7 @@ export default function App() {
         mode={mode}
         locked={locked}
         version={appVersion}
-        hasUpdate={Boolean(updateInfo?.hasUpdate)}
+        hasUpdate={false}
         onOpen={handleOpen}
         onClear={handleClear}
         onModeChange={setMode}
@@ -544,18 +460,6 @@ export default function App() {
 
       <DropOverlay active={dropActive} replacing={Boolean(media)} />
 
-      <UpdateModal
-        info={updateInfo}
-        isOpen={updateModalOpen}
-        status={updateStatus}
-        progress={updateProgress}
-        errorMessage={updateError}
-        onClose={() => setUpdateModalOpen(false)}
-        onStartDownload={handleStartDownload}
-        onCancelDownload={handleCancelDownload}
-        onApplyAndRestart={handleApplyAndRestart}
-        onOpenBrowser={handleOpenBrowser}
-      />
     </div>
   )
 }

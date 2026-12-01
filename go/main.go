@@ -3,18 +3,30 @@ package main
 import (
 	"context"
 	"embed"
+	"fmt"
 	"net/http"
+	"os"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
+
+	"videocut/internal/updatecore"
+	"videocut/internal/version"
 )
 
 //go:embed all:frontend/dist
 var assets embed.FS
 
 func main() {
+	if updatecore.RunHelper() {
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "--version" {
+		fmt.Println(version.Version)
+		return
+	}
 	app, err := NewApp()
 	if err != nil {
 		println("Error:", err.Error())
@@ -50,7 +62,7 @@ func main() {
 		OnShutdown:    app.shutdown,
 		OnBeforeClose: app.beforeClose,
 		Bind: []interface{}{
-			app,
+			app, app.Updates,
 		},
 	})
 

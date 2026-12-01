@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
@@ -17,26 +16,22 @@ import (
 	"videocut/internal/fsutil"
 	"videocut/internal/preview"
 	"videocut/internal/thumbnail"
-	"videocut/internal/updater"
+	"videocut/internal/updatecore"
 	"videocut/internal/version"
 	"videocut/internal/video"
 )
 
 // 事件名，前端通过 EventsOn 监听。
 const (
-	EventVideoOpened     = "video:opened"
-	EventVideoFailed     = "video:failed"
-	EventPreviewReady    = "preview:ready"
-	EventThumbProgress   = "thumb:progress"
-	EventThumbDone       = "thumb:done"
-	EventExportStart     = "export:start"
-	EventExportProg      = "export:progress"
-	EventExportDone      = "export:done"
-	EventExportFailed    = "export:failed"
-	EventUpdateAvailable = "update:available"
-	EventUpdateProgress  = "update:progress"
-	EventUpdateDone      = "update:done"
-	EventUpdateFailed    = "update:failed"
+	EventVideoOpened   = "video:opened"
+	EventVideoFailed   = "video:failed"
+	EventPreviewReady  = "preview:ready"
+	EventThumbProgress = "thumb:progress"
+	EventThumbDone     = "thumb:done"
+	EventExportStart   = "export:start"
+	EventExportProg    = "export:progress"
+	EventExportDone    = "export:done"
+	EventExportFailed  = "export:failed"
 )
 
 // 支持的视频扩展名（其他格式以实际探测结果决定）。
@@ -46,11 +41,14 @@ var supportedExt = map[string]bool{
 
 // App 是暴露给前端的绑定对象。
 type App struct {
+	Updates        *updatecore.Service
+	updateReserved bool
+	toolPaths      map[string]string
+
 	ctx context.Context
 
-	media   *preview.Server
-	thumbs  *thumbnail.Manager
-	updater *updater.Manager
+	media  *preview.Server
+	thumbs *thumbnail.Manager
 
 	mu          sync.Mutex
 	jobsMu      sync.Mutex
@@ -64,12 +62,11 @@ type App struct {
 	openCancel  context.CancelFunc
 	openProbeWG sync.WaitGroup
 
-	proxyCancel   context.CancelFunc
-	proxyDone     chan struct{}
-	exportCancel  context.CancelFunc
-	exportDone    chan struct{}
-	exporting     bool
-	pendingUpdate *updater.UpdateInfo
+	proxyCancel  context.CancelFunc
+	proxyDone    chan struct{}
+	exportCancel context.CancelFunc
+	exportDone   chan struct{}
+	exporting    bool
 }
 
 // NewApp 创建带私有缓存目录的 App 实例。
@@ -84,12 +81,13 @@ func NewApp() (*App, error) {
 		return nil, fmt.Errorf("创建缩略图目录失败: %w", err)
 	}
 
-	return &App{
+	a := &App{
 		tmpRoot: tmpRoot,
 		media:   preview.New(thumbDir),
 		thumbs:  thumbnail.New(thumbDir),
-		updater: updater.New(),
-	}, nil
+	}
+	a.initUpdates()
+	return a, nil
 }
 
 // startup 在应用启动时调用。
@@ -115,7 +113,7 @@ func (a *App) startup(ctx context.Context) {
 	}
 
 	// 启动后异步检查更新，不阻塞界面启动
-	go a.checkUpdateOnStartup()
+	updatecore.Start(a.Updates)
 }
 
 // shutdown 在应用退出时清理临时文件并停止任务。
@@ -126,10 +124,7 @@ func (a *App) shutdown(ctx context.Context) {
 	a.cancelExportAndWait()
 	a.jobsMu.Unlock()
 	a.media.Close()
-	if a.updater != nil {
-		a.updater.CancelDownload()
-		a.updater.CleanTempDir()
-	}
+	updatecore.Close(a.Updates)
 	if a.tmpRoot != "" {
 		_ = os.RemoveAll(a.tmpRoot)
 	}
@@ -223,7 +218,7 @@ func (a *App) OpenPath(path string) error {
 
 func (a *App) beginOpenProbe() (int, context.Context, error) {
 	a.mu.Lock()
-	if a.closing {
+	if a.closing || a.updateReserved {
 		a.mu.Unlock()
 		return 0, nil, fmt.Errorf("应用正在关闭")
 	}
@@ -434,6 +429,10 @@ func (a *App) ExportVideo(mode string, start, end float64) (string, error) {
 		return "", fmt.Errorf("应用尚未就绪")
 	}
 	a.mu.Lock()
+	if a.updateReserved {
+		a.mu.Unlock()
+		return "", fmt.Errorf("更新正在应用，请稍候")
+	}
 	info := a.info
 	exporting := a.exporting
 	openSeq := a.openSeq
@@ -502,7 +501,7 @@ func (a *App) ExportVideo(mode string, start, end float64) (string, error) {
 	a.jobsMu.Lock()
 	defer a.jobsMu.Unlock()
 	a.mu.Lock()
-	if a.exporting {
+	if a.exporting || a.updateReserved {
 		a.mu.Unlock()
 		return "", fmt.Errorf("正在导出，请稍候")
 	}
@@ -518,6 +517,11 @@ func (a *App) ExportVideo(mode string, start, end float64) (string, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	a.mu.Lock()
+	if a.updateReserved {
+		a.mu.Unlock()
+		cancel()
+		return "", fmt.Errorf("更新正在应用，请稍候")
+	}
 	a.exportCancel = cancel
 	a.exportDone = done
 	a.exporting = true
@@ -619,27 +623,6 @@ func (a *App) mediaServer() *preview.Server {
 	return a.media
 }
 
-// checkUpdateOnStartup 启动 2 秒后异步检查更新，若有可用更新且用户未在导出视频，推送事件给前端。
-func (a *App) checkUpdateOnStartup() {
-	time.Sleep(2 * time.Second)
-	if a.ctx == nil || a.updater == nil {
-		return
-	}
-
-	info, err := a.updater.CheckUpdate()
-	if err != nil {
-		runtime.LogDebug(a.ctx, "启动自动检查更新失败: "+err.Error())
-		return
-	}
-
-	if info != nil && info.HasUpdate {
-		a.mu.Lock()
-		a.pendingUpdate = info
-		a.mu.Unlock()
-		runtime.EventsEmit(a.ctx, EventUpdateAvailable, info)
-	}
-}
-
 // GetAppVersion 返回当前软件版本号。
 func (a *App) GetAppVersion() string {
 	return version.GetVersion()
@@ -652,82 +635,22 @@ func (a *App) GetSystemAppearance() string {
 }
 
 // CheckUpdate 手动触发检查更新。
-func (a *App) CheckUpdate() (*updater.UpdateInfo, error) {
-	if a.updater == nil {
-		return nil, fmt.Errorf("更新器未初始化")
-	}
-	info, err := a.updater.CheckUpdate()
-	if err == nil && info != nil && info.HasUpdate {
-		a.mu.Lock()
-		a.pendingUpdate = info
-		a.mu.Unlock()
-	}
-	return info, err
+func (a *App) CheckUpdate() (*updatecore.UpdateInfo, error) {
+	err := a.Updates.Check()
+	return a.Updates.LegacyInfo(), err
 }
 
 // GetPendingUpdate 返回启动检查得到的更新信息，避免前端监听事件前错过通知。
-func (a *App) GetPendingUpdate() *updater.UpdateInfo {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.pendingUpdate == nil {
-		return nil
-	}
-	info := *a.pendingUpdate
-	return &info
-}
+func (a *App) GetPendingUpdate() *updatecore.UpdateInfo { return a.Updates.LegacyInfo() }
 
 // DownloadUpdate 开始下载更新包，支持可选的国内镜像加速。
-func (a *App) DownloadUpdate(useProxy bool) error {
-	if a.updater == nil {
-		return fmt.Errorf("更新器未初始化")
-	}
-
-	go func() {
-		err := a.updater.StartDownload(useProxy, func(prog updater.DownloadProgress) {
-			runtime.EventsEmit(a.ctx, EventUpdateProgress, prog)
-		})
-		if err != nil {
-			runtime.EventsEmit(a.ctx, EventUpdateFailed, err.Error())
-			return
-		}
-		runtime.EventsEmit(a.ctx, EventUpdateDone, nil)
-	}()
-
-	return nil
-}
+func (a *App) DownloadUpdate(useProxy bool) error { return a.Updates.Download([]string{"app"}) }
 
 // CancelUpdateDownload 取消进行中的更新下载。
-func (a *App) CancelUpdateDownload() {
-	if a.updater != nil {
-		a.updater.CancelDownload()
-	}
-}
+func (a *App) CancelUpdateDownload() { a.Updates.Cancel() }
 
 // ApplyUpdateAndRestart 执行安装更新并重启应用。
-func (a *App) ApplyUpdateAndRestart() error {
-	a.mu.Lock()
-	exporting := a.exporting
-	a.mu.Unlock()
-	if exporting {
-		return fmt.Errorf("当前正在导出视频，请等待导出完成后再更新")
-	}
-
-	if a.updater == nil {
-		return fmt.Errorf("更新器未初始化")
-	}
-
-	if err := a.updater.ApplyAndRestart(); err != nil {
-		return err
-	}
-
-	// 延迟 300ms 让后台独立更新脚本正常拉起，随后退出当前主程序
-	go func() {
-		time.Sleep(300 * time.Millisecond)
-		runtime.Quit(a.ctx)
-	}()
-
-	return nil
-}
+func (a *App) ApplyUpdateAndRestart() error { return a.Updates.Apply([]string{"app"}) }
 
 // OpenURL 在系统默认浏览器中打开指定链接。
 func (a *App) OpenURL(targetURL string) {

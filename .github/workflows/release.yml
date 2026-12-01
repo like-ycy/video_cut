@@ -12,6 +12,10 @@ on:
     tags:
       - 'v*'
 
+concurrency:
+  group: publish-updates
+  cancel-in-progress: false
+
 permissions:
   contents: write
 
@@ -68,6 +72,9 @@ jobs:
           go install "github.com/wailsapp/wails/v2/cmd/wails@${wails_version}"
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
+      - name: Verify shared update core
+        run: node tools/verify-update-core.mjs
+
       - name: Build (macOS)
         if: runner.os == 'macOS'
         run: tools/build.sh
@@ -110,6 +117,8 @@ jobs:
     needs: [build]
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@v7
+
       - uses: actions/download-artifact@v8
         with:
           path: release-assets
@@ -122,7 +131,7 @@ jobs:
           test "${#packages[@]}" -eq 3 || { echo "应有 3 个包，实际 ${#packages[@]}"; ls release-assets; exit 1; }
           (
             cd release-assets
-            sha256sum *.zip > SHA256SUMS.txt
+            sha256sum ./*.zip > SHA256SUMS.txt
           )
           echo "SHA256SUMS:"
           cat release-assets/SHA256SUMS.txt
@@ -146,3 +155,9 @@ jobs:
               --title "videocut $GITHUB_REF_NAME" \
               --generate-notes
           fi
+
+      - name: Publish signed update catalog
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: node tools/publish-updates.mjs "$GITHUB_REF_NAME"

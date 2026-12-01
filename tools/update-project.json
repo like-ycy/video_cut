@@ -1,0 +1,11 @@
+{
+  "project": "video_cut",
+  "repo": "like-ycy/video_cut",
+  "slug": "videocut",
+  "product": "videocut",
+  "exe": "videocut",
+  "wrapped": false,
+  "minApp": "0.4.0",
+  "components": {},
+  "publicKey": "340xxWi1UjSHLcEAw8A9kgM9KVBHQHBs/UXw0UkbP+M="
+}
