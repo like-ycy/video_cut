@@ -43,7 +43,6 @@ var supportedExt = map[string]bool{
 type App struct {
 	Updates        *updatecore.Service
 	updateReserved bool
-	toolPaths      map[string]string
 
 	ctx context.Context
 

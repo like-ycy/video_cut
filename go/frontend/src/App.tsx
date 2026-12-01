@@ -342,7 +342,7 @@ export default function App() {
   }, [])
 
   // ---- 软件更新处理 ----
-  const handleCheckUpdate = useCallback(async () => { await (window as any).openUpdateCenter?.() }, [])
+  const handleCheckUpdate = useCallback(async () => { await (window as any).checkForUpdates?.() }, [])
 
   return (
     <div className="relative flex h-screen flex-col overflow-hidden bg-background text-foreground">
