@@ -28,6 +28,7 @@ export namespace updatecore {
 	    latest: string;
 	    path: string;
 	    source: string;
+	    manualOnly: boolean;
 	    state: string;
 	    message: string;
 	    notes: string;
@@ -47,6 +48,7 @@ export namespace updatecore {
 	        this.latest = source["latest"];
 	        this.path = source["path"];
 	        this.source = source["source"];
+	        this.manualOnly = source["manualOnly"];
 	        this.state = source["state"];
 	        this.message = source["message"];
 	        this.notes = source["notes"];

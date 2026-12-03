@@ -10,7 +10,7 @@ export function Check():Promise<void>;
 
 export function ConfigureTools(arg1:Record<string, string>):Promise<void>;
 
-export function ConfirmReady():Promise<void>;
+export function ConfirmReady():Promise<boolean>;
 
 export function Download(arg1:Array<string>):Promise<void>;
 
