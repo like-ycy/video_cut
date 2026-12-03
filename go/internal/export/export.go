@@ -42,6 +42,7 @@ type Request struct {
 	// 还是只能丢弃并告警。老调用方不传时按「数量有、编码未知」处理。
 	SubtitleCodecs []string `json:"subtitleCodecs"`
 	ChapterCount   int      `json:"chapterCount"`
+	Rotation       int      `json:"-"`
 }
 
 // Result 是导出成功后的结果。
@@ -63,7 +64,7 @@ type Progress struct {
 }
 
 // Run 执行导出。ctx 取消时立即终止 FFmpeg 并清理临时文件。
-// onProgress 可能为 nil（极速模式无需百分比）。
+// 采用整段重编码时报告进度，onProgress 可以为 nil。
 func Run(ctx context.Context, req Request, onProgress func(Progress)) (*Result, error) {
 	if req.Src == "" || req.Output == "" {
 		return nil, fmt.Errorf("导出参数不完整")
@@ -93,9 +94,9 @@ func Run(ctx context.Context, req Request, onProgress func(Progress)) (*Result, 
 	var runErr error
 
 	if req.Mode == ModeFast {
-		runErr = runFast(ctx, *paths, req, tmp, duration, ext, &warnings)
+		runErr = runFast(ctx, *paths, req, tmp, duration, ext, &warnings, onProgress)
 	} else {
-		runErr = runExact(ctx, paths.FFmpeg, req, tmp, duration, ext, &warnings, onProgress)
+		runErr = runExact(ctx, paths.FFmpeg, req, tmp, duration, ext, req.Start, &warnings, onProgress)
 	}
 
 	if runErr != nil {
@@ -191,25 +192,30 @@ func isFinite(v float64) bool {
 	return !math.IsNaN(v) && !math.IsInf(v, 0)
 }
 
-// runFast 极速模式：默认流复制，不重编码。
-// 源为 H.264 + AAC 时先尝试混合裁剪（见 runSmart）：纯复制必须从起点之前的关键帧
-// 开始，成片会多带一段内容，部分播放器（PotPlayer 硬解等）在这类文件上快进会卡在一帧；
-// 混合裁剪只重编码开头到下一个关键帧的一小段，成片首帧就是关键帧，兼容性等同重新编码。
-func runFast(ctx context.Context, paths ffmpeg.Paths, req Request, out string, duration float64, ext string, warnings *[]string) error {
+// runFast 对适合混合裁剪的素材验证接点，其他编码和带字幕素材沿用流复制。
+func runFast(ctx context.Context, paths ffmpeg.Paths, req Request, out string, duration float64, ext string, warnings *[]string, onProgress func(Progress)) error {
 	if smartEligible(req) {
-		err := runSmart(ctx, paths, req, out, ext)
-		if err == nil {
-			// 混合裁剪走的是 TS 中间文件拼接，章节与字幕都带不过去。
-			// 字幕在 smartEligible 已经挡掉，章节只能在这里说明。
-			if req.ChapterCount > 0 {
-				*warnings = append(*warnings, "章节信息未保留（混合裁剪以 TS 片段拼接）")
+		plan, err := scanIDR(ctx, paths.FFmpeg, req)
+		reason := "未能确认可独立解码的接点，已重编码所选片段"
+		if err == nil && plan.found && req.Rotation == 0 {
+			if err = runSmart(ctx, paths, req, out, ext, plan); err == nil {
+				if req.ChapterCount > 0 {
+					*warnings = append(*warnings, "章节信息未保留（混合裁剪以 TS 片段拼接）")
+				}
+				return nil
 			}
-			return nil
+			reason = "无法安全拼接视频，已重编码所选片段"
+		} else if req.Rotation != 0 {
+			reason = "为保留画面方向，已重编码所选片段"
 		}
 		if ctx.Err() != nil {
-			return err
+			return ctx.Err()
 		}
-		// 混合裁剪不可用时，退回原来的纯复制
+		*warnings = append(*warnings, reason)
+		if onProgress != nil {
+			onProgress(Progress{})
+		}
+		return runExact(ctx, paths.FFmpeg, req, out, duration, ext, plan.decodeFrom, warnings, onProgress)
 	}
 
 	base := []string{"-y", "-ss", fmtTS(req.Start), "-i", req.Src, "-t", fmtTS(duration)}
@@ -242,107 +248,6 @@ func runFast(ctx context.Context, paths ffmpeg.Paths, req Request, out string, d
 	return nil
 }
 
-// 混合裁剪允许重编码的开头长度上限。超过说明关键帧间隔过大，退回纯复制。
-const maxSmartHeadSec = 30.0
-
-// 关键帧扫描窗口（秒）。只扫描起点之后的一小段，避免整片扫描。
-const keyframeScanWindow = 120.0
-
-// runSmart 混合裁剪：重编码 [start, 下一个关键帧) 这一小段，其后原样复制，最后无损拼接。
-// 任何一步失败都返回错误，由调用方退回纯复制。
-func runSmart(ctx context.Context, paths ffmpeg.Paths, req Request, out string, ext string) error {
-	cut, err := firstKeyframeAfter(ctx, paths.FFprobe, req.Src, req.Start)
-	if err != nil {
-		return err
-	}
-	headDur := cut - req.Start
-	// 起点已经（几乎）落在关键帧上：纯复制本身就是干净的，无需重编码。
-	// 关键帧落在终点之后：整段比一个关键帧间隔还短，同样交给纯复制。
-	if headDur <= 0.02 || cut >= req.End-0.05 || headDur > maxSmartHeadSec {
-		return fmt.Errorf("不适合混合裁剪")
-	}
-
-	// MPEG-TS 中 H.264 参数集会在关键帧附近带入码流，避免 MP4 concat 只沿用头段
-	// extradata，导致尾段使用另一套 SPS/PPS 时硬解码器卡住。TS 同时统一到 90 kHz 时间基准。
-	head, err := fsutil.CreateTempWithExt(req.Output, ".ts")
-	if err != nil {
-		return err
-	}
-	body, err := fsutil.CreateTempWithExt(req.Output, ".ts")
-	if err != nil {
-		fsutil.RemoveQuiet(head)
-		return err
-	}
-	list, err := fsutil.CreateTempWithExt(req.Output, ".txt")
-	if err != nil {
-		fsutil.RemoveQuiet(head)
-		fsutil.RemoveQuiet(body)
-		return err
-	}
-	defer func() {
-		fsutil.RemoveQuiet(head)
-		fsutil.RemoveQuiet(body)
-		fsutil.RemoveQuiet(list)
-	}()
-
-	// 开头：重编码。输入侧 -ss 会精确跳到起点，编码后第一帧是关键帧，时间戳从 0 开始。
-	headArgs := []string{
-		"-y", "-ss", fmtTS(req.Start), "-i", req.Src, "-t", fmtTS(headDur),
-		"-map", "0:v:0", "-map", "0:a?",
-	}
-	headArgs = append(headArgs, headVideoArgs()...)
-	headArgs = append(headArgs,
-		"-x264-params", "repeat-headers=1",
-		"-c:a", "aac", "-b:a", "192k",
-		"-f", "mpegts", "-muxpreload", "0", "-muxdelay", "0",
-		"-avoid_negative_ts", "make_zero",
-	)
-	headArgs = append(headArgs, head)
-	if err := ffmpeg.Run(ctx, paths.FFmpeg, headArgs); err != nil {
-		return err
-	}
-
-	// 其余：起点正好是关键帧，复制后时间戳自然从 0 开始，不会带入多余片段。
-	// 这里不能用 -avoid_negative_ts：它会让 FFmpeg 把关键帧之前的画面一并保留，
-	// 成片就会多出一段、与开头重编码的部分重复。
-	bodyArgs := []string{"-y"}
-	// Matroska 的输入前 seek 可能保留关键帧前的包（即使 -avoid_negative_ts），
-	// 造成 body 比请求时长多出一个 GOP。非 MP4 容器改用输入后 seek，准确丢弃前置包。
-	if needsFastStart(strings.TrimPrefix(strings.ToLower(filepath.Ext(req.Src)), ".")) {
-		bodyArgs = append(bodyArgs, "-ss", fmtTS(cut), "-i", req.Src)
-	} else {
-		bodyArgs = append(bodyArgs, "-i", req.Src, "-ss", fmtTS(cut))
-	}
-	bodyArgs = append(bodyArgs,
-		"-t", fmtTS(req.End-cut),
-		"-map", "0:v:0", "-map", "0:a?",
-		"-c", "copy", "-bsf:v", "h264_mp4toannexb",
-		"-f", "mpegts", "-muxpreload", "0", "-muxdelay", "0",
-		"-avoid_negative_ts", "make_zero",
-	)
-	bodyArgs = append(bodyArgs, body)
-	if err := ffmpeg.Run(ctx, paths.FFmpeg, bodyArgs); err != nil {
-		return err
-	}
-
-	if err := writeConcatList(list, []string{head, body}); err != nil {
-		return err
-	}
-	concatArgs := []string{
-		"-y", "-f", "concat", "-safe", "0", "-i", list,
-		"-map", "0", "-c", "copy", "-avoid_negative_ts", "make_zero", "-fflags", "+genpts",
-	}
-	if needsFastStart(ext) {
-		// AAC 从 MPEG-TS 解出后需要转回 MP4/MOV 的 AudioSpecificConfig。
-		concatArgs = append(concatArgs, "-bsf:a", "aac_adtstoasc")
-	}
-	if needsFastStart(ext) {
-		concatArgs = append(concatArgs, "-movflags", "+faststart")
-	}
-	concatArgs = append(concatArgs, out)
-	return ffmpeg.Run(ctx, paths.FFmpeg, concatArgs)
-}
-
 // smartEligible 判断能否使用混合裁剪。只支持 H.264 视频与 AAC（或无）音轨：
 // 开头重编码出来的流必须和后面复制的流完全一致才能无损拼接，其它编码一律退回纯复制。
 // 有字幕轨时也不走混合方式，避免字幕被静默丢弃。
@@ -359,57 +264,6 @@ func smartEligible(req Request) bool {
 		return true
 	}
 	return strings.ToLower(req.AudioCodec) == "aac"
-}
-
-// headVideoArgs 返回 H.264 开头片段的编码参数。
-func headVideoArgs() []string {
-	return []string{"-c:v", "libx264", "-preset", "veryfast", "-crf", "18"}
-}
-
-// firstKeyframeAfter 返回视频流中第一个不早于 t 的关键帧时间。
-func firstKeyframeAfter(ctx context.Context, bin, src string, t float64) (float64, error) {
-	if t < 0 {
-		t = 0
-	}
-	args := []string{
-		"-v", "error",
-		"-select_streams", "v:0",
-		"-skip_frame", "nokey",
-		"-show_entries", "frame=pts_time",
-		"-of", "csv=p=0",
-		"-read_intervals", fmt.Sprintf("%.3f%%+%.0f", t, keyframeScanWindow),
-		src,
-	}
-	out, err := ffmpeg.Output(ctx, bin, args...)
-	if err != nil {
-		return 0, err
-	}
-	for _, line := range strings.Split(string(out), "\n") {
-		line = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(line), ","))
-		if line == "" || line == "N/A" {
-			continue
-		}
-		v, err := strconv.ParseFloat(line, 64)
-		if err != nil {
-			continue
-		}
-		if v >= t-0.02 {
-			return v, nil
-		}
-	}
-	return 0, fmt.Errorf("起点之后 %.0f 秒内未找到关键帧", keyframeScanWindow)
-}
-
-// writeConcatList 写 ffmpeg concat 列表文件。
-// 路径统一写成正斜杠：Windows 的反斜杠会被 concat 解复用器当成转义字符。
-func writeConcatList(path string, files []string) error {
-	var b strings.Builder
-	for _, f := range files {
-		b.WriteString("file '")
-		b.WriteString(strings.ReplaceAll(filepath.ToSlash(f), "'", `'\''`))
-		b.WriteString("'\n")
-	}
-	return os.WriteFile(path, []byte(b.String()), 0o600)
 }
 
 // needsFastStart 判断该容器是否需要把索引移到文件头部。
@@ -505,18 +359,23 @@ func exactSubtitleArgs(req Request, ext string) ([]string, []string) {
 }
 
 // runExact 精准模式：固定高质量重编码，严格按所选时间裁剪。
-func runExact(ctx context.Context, bin string, req Request, out string, duration float64, ext string,
+func runExact(ctx context.Context, bin string, req Request, out string, duration float64, ext string, decodeFrom float64,
 	warnings *[]string, onProgress func(Progress)) error {
-
-	args := []string{
-		"-y",
-		"-ss", fmtTS(req.Start), "-i", req.Src,
+	args := []string{"-y"}
+	if decodeFrom > 0 {
+		args = append(args, "-ss", fmtTS(decodeFrom))
+	}
+	args = append(args, "-i", req.Src)
+	if req.Start > decodeFrom {
+		args = append(args, "-ss", fmtTS(req.Start-decodeFrom))
+	}
+	args = append(args,
 		"-t", fmtTS(duration),
 		"-map", "0:v:0", "-map", "0:a?",
 		"-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
 		"-c:a", "aac", "-b:a", "192k",
 		"-map_metadata", "0",
-	}
+	)
 
 	// 字幕与章节：能留的留、能转的转，留不下的必须写进 warnings。
 	// 以前只在 MKV 里映射字幕，MP4/MOV 直接丢掉且不吭声，用户以为保住了。
@@ -626,5 +485,5 @@ func fmtTS(sec float64) string {
 	if sec < 0 {
 		sec = 0
 	}
-	return fmt.Sprintf("%.3f", sec)
+	return strconv.FormatFloat(sec, 'f', 6, 64)
 }

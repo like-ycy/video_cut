@@ -100,7 +100,7 @@ export default function App() {
   const [thumbLoading, setThumbLoading] = useState(false)
 
   const [exportStatus, setExportStatus] = useState<ExportStatus>('idle')
-  const [percent, setPercent] = useState(0)
+  const [percent, setPercent] = useState<number | null>(null)
   const [eta, setEta] = useState(0)
   const [result, setResult] = useState<ExportResult | null>(null)
   const [failure, setFailure] = useState<ExportFailure | null>(null)
@@ -291,7 +291,7 @@ export default function App() {
     setPlayhead(0)
     setThumbs([])
     setThumbLoading(false)
-    setPercent(0)
+    setPercent(null)
     setEta(0)
     setResult(null)
     setFailure(null)
@@ -320,7 +320,7 @@ export default function App() {
 
   const handleExport = useCallback(async () => {
     if (!media || hasError || exporting) return
-    setPercent(0)
+    setPercent(null)
     setEta(0)
     setExportStatus('running')
     try {

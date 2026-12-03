@@ -557,13 +557,11 @@ func (a *App) ExportVideo(mode string, start, end float64) (string, error) {
 			SubtitleCount:  info.SubtitleCount,
 			SubtitleCodecs: info.SubtitleCodecs,
 			ChapterCount:   info.ChapterCount,
+			Rotation:       info.Rotation,
 		}
 
-		var onProg func(export.Progress)
-		if m == export.ModeExact {
-			onProg = func(p export.Progress) {
-				runtime.EventsEmit(a.ctx, EventExportProg, map[string]interface{}{"seq": seq, "progress": p})
-			}
+		onProg := func(p export.Progress) {
+			runtime.EventsEmit(a.ctx, EventExportProg, map[string]interface{}{"seq": seq, "progress": p})
 		}
 
 		result, err := export.Run(ctx, req, onProg)

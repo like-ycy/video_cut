@@ -176,7 +176,7 @@ export default function TimeCodeRow({
 
       <p className="max-w-[460px] pt-1 text-left text-pretty text-xs leading-5 text-muted">
         {mode === 'fast'
-          ? '极速模式：完全无损，切点可能对齐附近关键帧，完成后显示请求范围和输出时长'
+          ? '极速模式优先复制原视频。支持的 H.264 素材只重编码开头，找不到安全接点时重编码所选片段。'
           : '精准模式：严格按所选时间裁剪，高质量重编码，耗时较长'}
       </p>
     </div>

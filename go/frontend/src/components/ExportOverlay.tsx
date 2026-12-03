@@ -9,7 +9,7 @@ import { Progress } from 'xwang-ui'
 interface Props {
   status: ExportStatus
   mode: TrimMode
-  percent: number
+  percent: number | null
   eta: number
   result: ExportResult | null
   failure: ExportFailure | null
@@ -75,26 +75,26 @@ function Running({
   onCancel,
 }: {
   mode: TrimMode
-  percent: number
+  percent: number | null
   eta: number
   onCancel: () => void
 }) {
   return (
     <div>
       <h3 className="text-sm font-medium text-foreground">
-        {mode === 'fast' ? '正在极速导出…' : '正在精准导出…'}
+        {mode === 'exact' ? '正在精准导出…' : percent === null ? '正在极速导出…' : '正在重编码所选片段…'}
       </h3>
 
-      {mode === 'fast' ? (
+      {mode === 'fast' && percent === null ? (
         <p className="mt-2 flex items-center gap-2 text-xs text-muted">
           <span className="h-3 w-3 animate-spin rounded-full border-2 border-primary border-t-transparent" />
-          复制中，通常很快完成
+          正在处理所选片段
         </p>
       ) : (
         <>
-          <Progress className="mt-3" value={Math.min(100, Math.max(0, percent))} />
+          <Progress className="mt-3" value={Math.min(100, Math.max(0, percent ?? 0))} />
           <p className="mt-2 text-xs text-muted">
-            {Math.floor(percent)}%{eta > 0 ? ` · 剩余 ${formatEta(eta)}` : ''}
+            {Math.floor(percent ?? 0)}%{eta > 0 ? ` · 剩余 ${formatEta(eta)}` : ''}
           </p>
         </>
       )}
@@ -146,9 +146,7 @@ function Success({
 
       {drifted && (
         <p className="mt-3 rounded-md bg-warning-soft px-2.5 py-2 text-xs text-foreground">
-          {result.mode === 'fast'
-            ? '极速模式会按附近关键帧裁剪，输出时长可能与请求范围略有差异'
-            : '实际时长与所选范围略有差异'}
+          实际时长与所选范围存在差异
         </p>
       )}
 
