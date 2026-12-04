@@ -10,6 +10,41 @@
   --color-on-media: #f2f3f5;
 }
 
+/*
+ * xwang-ui/styles.css 是预编译产物，其中的 token 只是普通 CSS 变量，不会注册给
+ * 本项目的 Tailwind，导致 bg-surface-3、border-primary 这类工具类无法生成。
+ * 这里用 @theme inline 显式注册，生成时直接引用变量，暗色覆盖仍由 .dark 生效。
+ */
+@theme inline {
+  --color-background: var(--color-background);
+  --color-surface: var(--color-surface);
+  --color-surface-2: var(--color-surface-2);
+  --color-surface-3: var(--color-surface-3);
+  --color-overlay: var(--color-overlay);
+
+  --color-foreground: var(--color-foreground);
+  --color-muted: var(--color-muted);
+  --color-faint: var(--color-faint);
+
+  --color-border: var(--color-border);
+  --color-border-strong: var(--color-border-strong);
+
+  --color-primary: var(--color-primary);
+  --color-primary-hover: var(--color-primary-hover);
+  --color-primary-active: var(--color-primary-active);
+  --color-primary-soft: var(--color-primary-soft);
+  --color-on-primary: var(--color-on-primary);
+
+  --color-success: var(--color-success);
+  --color-success-soft: var(--color-success-soft);
+  --color-warning: var(--color-warning);
+  --color-warning-soft: var(--color-warning-soft);
+  --color-danger: var(--color-danger);
+  --color-danger-soft: var(--color-danger-soft);
+  --color-info: var(--color-info);
+  --color-info-soft: var(--color-info-soft);
+}
+
 html,
 body,
 #root {

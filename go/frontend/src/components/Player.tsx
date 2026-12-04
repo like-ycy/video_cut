@@ -168,7 +168,7 @@ export default function Player({ src, duration, preparing, videoRef, onTimeChang
           onPointerMove={onBarPointerMove}
           onPointerUp={onBarPointerUp}
           onPointerCancel={onBarPointerUp}
-          className="group relative h-2.5 flex-1 cursor-pointer touch-none select-none rounded-full bg-surface-3 "
+          className="group relative h-2.5 flex-1 cursor-pointer touch-none select-none rounded-full border border-border-strong bg-surface-3 "
           title="拖动或点击跳转到指定位置"
         >
           <div
