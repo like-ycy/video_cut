@@ -34,7 +34,7 @@ type Request struct {
 	Start  float64 `json:"start"`
 	End    float64 `json:"end"`
 	Output string  `json:"output"`
-	// ReplaceSrc 为 true 时 Output 必须与 Src 相同：校验通过后用输出原子替换源文件。
+	// ReplaceSrc 为 true 时 Output 必须与 Src 相同：导出成功后用输出原子替换源文件。
 	ReplaceSrc bool `json:"replaceSrc"`
 	// 源媒体的编码信息，用于判断极速模式能否走混合裁剪。
 	VideoCodec    string `json:"videoCodec"`
@@ -65,8 +65,6 @@ type Result struct {
 type Progress struct {
 	Percent float64 `json:"percent"`
 	ETASec  float64 `json:"etaSeconds"`
-	// Stage 为空表示编码阶段，verify 表示校验输出能否正常播放。
-	Stage string `json:"stage,omitempty"`
 }
 
 // Run 执行导出。ctx 取消时立即终止 FFmpeg 并清理临时文件。
@@ -145,24 +143,12 @@ func Run(ctx context.Context, req Request, onProgress func(Progress)) (*Result, 
 		return nil, ctx.Err()
 	}
 
-	// 同目录导出要在删除原文件前确认新文件确实能播；校验或替换失败时
-	// 一律保留原文件，把结果另存为 _trimmed，绝不先删旧文件。
+	// 同目录导出直接替换原文件；替换失败时保留原文件，把结果另存为 _trimmed，
+	// 绝不先删旧文件。
 	output := req.Output
 	replacedSource := false
 	if req.ReplaceSrc {
-		if err := verifyPlayable(ctx, paths.FFmpeg, tmp, actualDur, onProgress); err != nil {
-			if ctx.Err() != nil {
-				cleanup()
-				return nil, ctx.Err()
-			}
-			fallback, pubErr := publishFallback(tmp, req)
-			if pubErr != nil {
-				cleanup()
-				return nil, pubErr
-			}
-			warnings = append(warnings, fmt.Sprintf("输出校验未通过，原文件已保留，结果已另存为 %s", filepath.Base(fallback)))
-			output = fallback
-		} else if err := fsutil.ReplaceFile(tmp, req.Output); err != nil {
+		if err := fsutil.ReplaceFile(tmp, req.Output); err != nil {
 			if ctx.Err() != nil {
 				cleanup()
 				return nil, ctx.Err()
@@ -210,46 +196,6 @@ func publishFallback(tmp string, req Request) (string, error) {
 		return "", fmt.Errorf("裁剪失败，无法安全写入目标位置")
 	}
 	return final, nil
-}
-
-// verifyPlayable 完整解码输出文件，确认每一帧都能正常读出。
-// 只在同目录替换源文件时使用：原文件将被删除，必须先确认新文件可用。
-func verifyPlayable(ctx context.Context, bin, file string, duration float64, onProgress func(Progress)) error {
-	args := []string{
-		"-v", "error", "-xerror",
-		"-i", file,
-		"-map", "0:v:0", "-map", "0:a?",
-		"-progress", "pipe:1", "-nostats",
-		"-f", "null", "-",
-	}
-	cmd, stdout, err := ffmpeg.Start(ctx, bin, args)
-	if err != nil {
-		return err
-	}
-
-	var onVerify func(Progress)
-	if onProgress != nil {
-		onVerify = func(p Progress) {
-			// 接在编码进度后面，避免进度条从 0 重新开始。
-			p.Stage = "verify"
-			p.Percent = 99.5 + p.Percent*0.005
-			onProgress(p)
-		}
-	}
-
-	progressDone := make(chan struct{})
-	go func() {
-		defer close(progressDone)
-		if onVerify == nil {
-			_, _ = io.Copy(io.Discard, stdout)
-			return
-		}
-		readProgress(stdout, duration, onVerify)
-	}()
-
-	runErr := cmd.Wait(ctx)
-	<-progressDone
-	return runErr
 }
 
 // normalizeRequest 集中校验并归一化导出参数。

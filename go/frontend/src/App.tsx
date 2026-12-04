@@ -61,7 +61,7 @@ interface ExportStartEvent {
 
 interface ExportProgressEvent {
   seq: number
-  progress: { percent: number; etaSeconds: number; stage?: string }
+  progress: { percent: number; etaSeconds: number }
 }
 
 interface ExportDoneEvent {
@@ -100,7 +100,6 @@ export default function App() {
   const [thumbLoading, setThumbLoading] = useState(false)
 
   const [exportStatus, setExportStatus] = useState<ExportStatus>('idle')
-  const [stage, setStage] = useState('')
   const [percent, setPercent] = useState<number | null>(null)
   const [eta, setEta] = useState(0)
   const [result, setResult] = useState<ExportResult | null>(null)
@@ -130,7 +129,6 @@ export default function App() {
       setThumbs([])
       setThumbLoading(true)
       setExportStatus('idle')
-      setStage('')
       setResult(null)
       setFailure(null)
       setFormatError({ start: '', end: '' })
@@ -172,11 +170,9 @@ export default function App() {
 
     const offStart = EventsOn('export:start', (payload: ExportStartEvent) => {
       exportSeqRef.current = payload?.seq ?? 0
-      setStage('')
     })
     const offProg = EventsOn('export:progress', (payload: ExportProgressEvent) => {
       if (payload?.seq !== exportSeqRef.current) return
-      setStage(payload.progress?.stage ?? '')
       setPercent(payload.progress?.percent ?? 0)
       setEta(payload.progress?.etaSeconds ?? 0)
     })
@@ -295,7 +291,6 @@ export default function App() {
     setPlayhead(0)
     setThumbs([])
     setThumbLoading(false)
-    setStage('')
     setPercent(null)
     setEta(0)
     setResult(null)
@@ -325,7 +320,6 @@ export default function App() {
 
   const handleExport = useCallback(async () => {
     if (!media || hasError || exporting) return
-    setStage('')
     setPercent(null)
     setEta(0)
     setExportStatus('running')
@@ -451,7 +445,6 @@ export default function App() {
       <ExportOverlay
         status={exportStatus}
         mode={mode}
-        stage={stage}
         percent={percent}
         eta={eta}
         result={result}

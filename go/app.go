@@ -420,7 +420,7 @@ func (a *App) GetMediaInfo() *video.MediaInfo {
 }
 
 // ExportVideo 执行导出：先弹出目录选择对话框，再后台裁剪。
-// 选择与源视频相同的目录时，校验通过后用裁剪结果替换原文件；
+// 选择与源视频相同的目录时，导出成功后用裁剪结果替换原文件；
 // 选择其他目录时保留原文件名，不覆盖已有文件。
 // 返回 "started" 表示任务已启动；返回空串表示用户在目录选择对话框中取消。
 // 导出结果通过事件通知前端。
@@ -482,7 +482,7 @@ func (a *App) ExportVideo(mode string, start, end float64) (string, error) {
 		return "", nil // 用户取消
 	}
 
-	// 与源文件同目录时，校验通过后用裁剪结果替换原文件；
+	// 与源文件同目录时，导出成功后用裁剪结果替换原文件；
 	// 跨目录导出保留原文件名，已有同名文件时追加序号，绝不覆盖。
 	name := filepath.Base(src)
 	replace := fsutil.SameFile(dir, filepath.Dir(src))
