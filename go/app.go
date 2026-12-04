@@ -420,7 +420,8 @@ func (a *App) GetMediaInfo() *video.MediaInfo {
 }
 
 // ExportVideo 执行导出：先弹出目录选择对话框，再后台裁剪。
-// 选择与源视频相同的目录时输出名加 _trimmed 后缀；选择其他目录时保留原文件名。
+// 选择与源视频相同的目录时，校验通过后用裁剪结果替换原文件；
+// 选择其他目录时保留原文件名，不覆盖已有文件。
 // 返回 "started" 表示任务已启动；返回空串表示用户在目录选择对话框中取消。
 // 导出结果通过事件通知前端。
 func (a *App) ExportVideo(mode string, start, end float64) (string, error) {
@@ -481,19 +482,14 @@ func (a *App) ExportVideo(mode string, start, end float64) (string, error) {
 		return "", nil // 用户取消
 	}
 
-	// 与源文件同目录时加 _trimmed 后缀区分新旧文件；
-	// 跨目录导出保留原文件名，方便拷回源目录后直接同名替换。
+	// 与源文件同目录时，校验通过后用裁剪结果替换原文件；
+	// 跨目录导出保留原文件名，已有同名文件时追加序号，绝不覆盖。
 	name := filepath.Base(src)
-	if fsutil.SameFile(dir, filepath.Dir(src)) {
-		name = fsutil.DefaultOutputName(src)
-	}
-
-	// 确认保存前再次检查，永不覆盖已有文件或源文件
+	replace := fsutil.SameFile(dir, filepath.Dir(src))
 	final := filepath.Join(dir, name)
-	if _, err := os.Stat(final); err == nil {
-		final = fsutil.UniqueTarget(dir, name, []string{src})
-	}
-	if fsutil.SameFile(final, src) {
+	if replace {
+		final = src
+	} else if _, err := os.Stat(final); err == nil {
 		final = fsutil.UniqueTarget(dir, name, []string{src})
 	}
 
@@ -552,6 +548,7 @@ func (a *App) ExportVideo(mode string, start, end float64) (string, error) {
 			Start:          start,
 			End:            end,
 			Output:         final,
+			ReplaceSrc:     replace,
 			VideoCodec:     info.VideoCodec,
 			AudioCodec:     audioCodec,
 			SubtitleCount:  info.SubtitleCount,

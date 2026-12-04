@@ -36,6 +36,8 @@ export interface ExportResult {
   actualDuration: number
   sizeBytes: number
   warnings: string[]
+  /** true 表示已用裁剪结果替换原文件（同目录导出）。 */
+  replacedSource: boolean
 }
 
 export interface ExportFailure {

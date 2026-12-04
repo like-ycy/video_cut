@@ -5,6 +5,7 @@ package fsutil
 import (
 	"errors"
 	"fmt"
+	"os"
 
 	"golang.org/x/sys/unix"
 )
@@ -17,6 +18,14 @@ func PublishNoReplace(tmp, final string) error {
 	}
 	if err != nil {
 		return fmt.Errorf("无法安全发布文件: %w", err)
+	}
+	return nil
+}
+
+// ReplaceFile 原子地把 tmp 替换到 final，final 可以是正在打开的源文件。
+func ReplaceFile(tmp, final string) error {
+	if err := os.Rename(tmp, final); err != nil {
+		return fmt.Errorf("无法安全替换文件: %w", err)
 	}
 	return nil
 }

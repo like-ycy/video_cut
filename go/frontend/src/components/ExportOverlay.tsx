@@ -9,6 +9,7 @@ import { Progress } from 'xwang-ui'
 interface Props {
   status: ExportStatus
   mode: TrimMode
+  stage: string
   percent: number | null
   eta: number
   result: ExportResult | null
@@ -24,6 +25,7 @@ interface Props {
 export default function ExportOverlay({
   status,
   mode,
+  stage,
   percent,
   eta,
   result,
@@ -48,7 +50,7 @@ export default function ExportOverlay({
         <DialogTitle className="sr-only">导出视频</DialogTitle>
         <DialogDescription className="sr-only">查看导出进度、结果或错误，使用下方按钮继续。</DialogDescription>
         {status === 'running' && (
-          <Running mode={mode} percent={percent} eta={eta} onCancel={onCancel} />
+          <Running mode={mode} stage={stage} percent={percent} eta={eta} onCancel={onCancel} />
         )}
         {status === 'success' && result && (
           <Success result={result} onClose={onComplete} onReveal={onReveal} />
@@ -70,20 +72,29 @@ export default function ExportOverlay({
 
 function Running({
   mode,
+  stage,
   percent,
   eta,
   onCancel,
 }: {
   mode: TrimMode
+  stage: string
   percent: number | null
   eta: number
   onCancel: () => void
 }) {
+  const heading =
+    stage === 'verify'
+      ? '正在校验，确认输出可正常播放…'
+      : mode === 'exact'
+        ? '正在精准导出…'
+        : percent === null
+          ? '正在极速导出…'
+          : '正在重编码所选片段…'
+
   return (
     <div>
-      <h3 className="text-sm font-medium text-foreground">
-        {mode === 'exact' ? '正在精准导出…' : percent === null ? '正在极速导出…' : '正在重编码所选片段…'}
-      </h3>
+      <h3 className="text-sm font-medium text-foreground">{heading}</h3>
 
       {mode === 'fast' && percent === null ? (
         <p className="mt-2 flex items-center gap-2 text-xs text-muted">
@@ -143,6 +154,12 @@ function Success({
         <Row label="输出时长" value={formatTimecode(result.actualDuration)} mono />
         <Row label="文件大小" value={formatSize(result.sizeBytes)} />
       </dl>
+
+      {result.replacedSource && (
+        <p className="mt-3 rounded-md bg-success-soft px-2.5 py-2 text-xs text-foreground">
+          已用裁剪结果替换原文件
+        </p>
+      )}
 
       {drifted && (
         <p className="mt-3 rounded-md bg-warning-soft px-2.5 py-2 text-xs text-foreground">
