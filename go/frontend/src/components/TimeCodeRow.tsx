@@ -5,34 +5,51 @@ import { CircleAlert } from 'lucide-react'
 import { Input } from 'xwang-ui'
 import { Label } from 'xwang-ui'
 
+/** 时间码的三段：时、分、秒。 */
+type TimeSegment = 'h' | 'm' | 's'
+
+/** 每段滚动一格对应的秒数。 */
+const SEGMENT_UNIT_SECONDS: Record<TimeSegment, number> = { h: 3600, m: 60, s: 1 }
+
+/** 每段在 "00:00:00" 里的起始字符下标和字符数（含冒号）。 */
+const SEGMENT_RANGE: Record<TimeSegment, { start: number; chars: number }> = {
+  h: { start: 0, chars: 3 },
+  m: { start: 3, chars: 3 },
+  s: { start: 6, chars: 2 },
+}
+
 /**
- * 滚轮灵敏度：累计 deltaY 达到该阈值才算走了一格；每次事件最多 ±1 秒。
+ * 滚轮灵敏度：累计 deltaY 达到该阈值才算走了一格；每次事件最多走一格。
  * 普通鼠标滚轮一格约 ±100，触控板的小幅滚动会累积到阈值后才生效。
  */
 const WHEEL_STEP_THRESHOLD = 100
 
 /**
- * 基于当前文本按秒做增减（steps 为正负秒数），返回新的时间码文本。
+ * 基于当前文本对指定段做增减（steps 为格数，正增负减），返回新的时间码文本。
  * maxSeconds 为视频时长上限（<=0 表示不限制）。
  *
- * - 从当前已填写值出发，通过总秒数加减实现进位/借位：
- *   如 00:00:59 加 1 秒得 00:01:00。
- * - 边界下限为 0，不回绕到最大值；达到时长上限后不再增大。
- * - 当前值本就已超时长（手动输入越界）时，允许向下回调。
+ * - 通过总秒数加减实现进位/借位：如 00:00:59 加 1 秒得 00:01:00。
+ * - 下限为 0，不回绕；"时"段结果超出时长则不动，避免被钳到末尾造成大跳变。
+ * - "分/秒"段超出时长时钳制到时长。
+ * - 手动输入越界（当前值已超时长）时只允许向回调。
  * - 文本非法（未通过校验）时返回 null，不做调节。
  */
-function adjustTimecodeSeconds(
+function adjustTimecodeText(
   text: string,
+  segment: TimeSegment,
   steps: number,
   maxSeconds: number,
 ): string | null {
   const total = parseTimecode(text)
   if (total === null) return null
-  let next = total + steps
+  let next = total + steps * SEGMENT_UNIT_SECONDS[segment]
   if (next < 0) next = 0
   if (maxSeconds > 0 && next > maxSeconds) {
-    // 越界值（手动输入超出时长）允许向下回调，只拦继续增大
-    if (steps > 0) return null
+    if (segment === 'h' || total > maxSeconds) {
+      if (steps > 0) return null
+    } else {
+      next = maxSeconds
+    }
   }
   return formatTimecode(next)
 }
@@ -99,11 +116,11 @@ export default function TimeCodeRow({
     else onEnd(value)
   }
 
-  // 滚轮调节：每次 ±1 秒，立即更新文本并提交（与回车/失焦提交同一通道，保持校验逻辑一致）。
-  // 以视频实际时长为上限，越出视频范围的滚动不生效。
-  const adjust = (which: 'start' | 'end', steps: number) => {
+  // 滚轮调节：按指针所在的时/分/秒段步进，立即更新文本并提交
+  // （与回车/失焦提交同一通道，保持校验逻辑一致）。
+  const adjust = (which: 'start' | 'end', segment: TimeSegment, steps: number) => {
     const text = which === 'start' ? startText : endText
-    const next = adjustTimecodeSeconds(text, steps, duration)
+    const next = adjustTimecodeText(text, segment, steps, duration)
     if (next === null || next === text) return
     changeText(which, next)
     commit(which, next)
@@ -128,7 +145,7 @@ export default function TimeCodeRow({
               e.currentTarget.blur()
             }
           }}
-          onAdjust={(steps) => adjust('start', steps)}
+          onAdjust={(segment, steps) => adjust('start', segment, steps)}
         />
         <TimeField
           label="结束时间"
@@ -146,7 +163,7 @@ export default function TimeCodeRow({
               e.currentTarget.blur()
             }
           }}
-          onAdjust={(steps) => adjust('end', steps)}
+          onAdjust={(segment, steps) => adjust('end', segment, steps)}
         />
       </div>
 
@@ -178,15 +195,40 @@ function TimeField({
   onChange: (v: string) => void
   onBlur: () => void
   onKeyDown: (e: React.KeyboardEvent<HTMLInputElement>) => void
-  /** 滚轮调节回调：steps 为正负秒数（固定 ±1）。 */
-  onAdjust: (steps: number) => void
+  /** 滚轮调节回调：segment 为指针所在的时/分/秒段，steps 为格数（正增负减）。 */
+  onAdjust: (segment: TimeSegment, steps: number) => void
 }) {
   const inputRef = useRef<HTMLInputElement>(null)
+  /** 等宽字体下测量单个字符宽度的隐藏参照。 */
+  const mirrorRef = useRef<HTMLSpanElement>(null)
   const wheelAccRef = useRef(0)
+  /** 指针当前所在的段及该段像素范围，用于高亮。 */
+  const [hover, setHover] = useState<{ segment: TimeSegment; left: number; width: number } | null>(
+    null,
+  )
 
   // 回调通过 ref 透传，避免每次渲染都重新绑定原生监听。
   const adjustRef = useRef(onAdjust)
   adjustRef.current = onAdjust
+
+  // 按指针横坐标判断落在时/分/秒哪一段，并算出该段的像素范围。
+  const segmentAt = (clientX: number) => {
+    const input = inputRef.current
+    const mirror = mirrorRef.current
+    if (!input || !mirror) return null
+    const charWidth = mirror.getBoundingClientRect().width / 8
+    if (!charWidth) return null
+    // 文本起点 = 边框 + 内边距；高亮也以此为基准对齐数字。
+    const style = getComputedStyle(input)
+    const textLeft =
+      (parseFloat(style.borderLeftWidth) || 0) + (parseFloat(style.paddingLeft) || 0)
+    const index = (clientX - input.getBoundingClientRect().left - textLeft) / charWidth
+    const segment: TimeSegment = index < 3 ? 'h' : index < 6 ? 'm' : 's'
+    const { start, chars } = SEGMENT_RANGE[segment]
+    return { segment, left: textLeft + start * charWidth, width: chars * charWidth }
+  }
+  const segmentAtRef = useRef(segmentAt)
+  segmentAtRef.current = segmentAt
 
   useEffect(() => {
     const input = inputRef.current
@@ -195,58 +237,86 @@ function TimeField({
     const onWheel = (e: WheelEvent) => {
       // 触控板捏合缩放会带 ctrlKey 的 wheel 事件，放行给浏览器处理。
       if (e.ctrlKey || e.metaKey) return
-      // 悬停即生效：滚轮事件只在指针位于输入框上时触发；
-      // 左键点击仍走原生光标定位，方便用户知道手动修改的位置。
+      // 悬停即生效：指针在哪一段，滚轮就调节该段（时/分/秒）。
+      const hit = segmentAtRef.current(e.clientX)
+      if (!hit) return
       e.preventDefault()
 
       // 灵敏度控制：按累计 delta 换算格数；Firefox 的行模式按每行约 40px 折算
-      // （一格 3 行），保证一格滚轮就出一格。
-      // 每次事件最多走 1 格（即 ±1 秒），避免一次滚动越过目标值。
+      // （一格 3 行），保证一格滚轮就出一格。每次事件最多走 1 格。
       const delta = e.deltaMode === 1 ? e.deltaY * 40 : e.deltaY
       wheelAccRef.current += delta
       if (Math.abs(wheelAccRef.current) < WHEEL_STEP_THRESHOLD) return
 
       const dir = Math.sign(wheelAccRef.current)
       wheelAccRef.current -= dir * WHEEL_STEP_THRESHOLD
-      adjustRef.current(dir)
+      adjustRef.current(hit.segment, dir)
     }
 
-    // 跨悬停会话不累计：移出后重新进入时丢弃半格余量。
-    const onMouseEnter = () => {
+    // 高亮指针所在的段，明确滚轮会调哪一段。
+    const onMouseMove = (e: MouseEvent) => {
+      const hit = segmentAtRef.current(e.clientX)
+      setHover((prev) =>
+        prev && hit && prev.segment === hit.segment && prev.left === hit.left ? prev : hit,
+      )
+    }
+
+    // 移出后丢弃半格余量并清除高亮。
+    const onMouseLeave = () => {
       wheelAccRef.current = 0
+      setHover(null)
     }
 
     // React 的 onWheel 是 passive 的，无法 preventDefault，需手动挂非 passive 监听。
     input.addEventListener('wheel', onWheel, { passive: false })
-    input.addEventListener('mouseenter', onMouseEnter)
+    input.addEventListener('mousemove', onMouseMove)
+    input.addEventListener('mouseleave', onMouseLeave)
     return () => {
       input.removeEventListener('wheel', onWheel)
-      input.removeEventListener('mouseenter', onMouseEnter)
+      input.removeEventListener('mousemove', onMouseMove)
+      input.removeEventListener('mouseleave', onMouseLeave)
       wheelAccRef.current = 0
+      setHover(null)
     }
   }, [disabled])
 
   return (
     <Label className="flex flex-col items-start gap-1 text-xs text-muted">
       <span className="text-xs text-muted">{label}</span>
-      <Input
-        ref={inputRef}
-        type="text"
-        inputMode="numeric"
-        value={value}
-        disabled={disabled}
-        placeholder={placeholder}
-        onChange={(e) => onChange(e.target.value)}
-        onBlur={onBlur}
-        onKeyDown={onKeyDown}
-        aria-invalid={Boolean(error)}
-        // 悬停时隐藏鼠标指针并以蓝色文字提示可滚动调节；按下左键时恢复 I 型指针，
-        // 让用户看清手动修改时光标落在哪里。
-        className={`h-8 w-[104px] font-mono text-sm ${
-          disabled ? '' : 'hover:cursor-none hover:text-primary active:cursor-text'
-        }`}
-        title="悬停后滚动滚轮可按秒调节"
-      />
+      <div className="relative">
+        <Input
+          ref={inputRef}
+          type="text"
+          inputMode="numeric"
+          value={value}
+          disabled={disabled}
+          placeholder={placeholder}
+          onChange={(e) => onChange(e.target.value)}
+          onBlur={onBlur}
+          onKeyDown={onKeyDown}
+          aria-invalid={Boolean(error)}
+          // 悬停时隐藏鼠标指针并以蓝色文字提示可滚动调节；按下左键时恢复 I 型指针，
+          // 让用户看清手动修改时光标落在哪里。
+          className={`h-8 w-[104px] font-mono text-sm ${
+            disabled ? '' : 'hover:cursor-none hover:text-primary active:cursor-text'
+          }`}
+          title="鼠标移到时/分/秒上，滚动滚轮调节该段"
+        />
+        {hover && (
+          <div
+            aria-hidden
+            className="pointer-events-none absolute top-1 bottom-1 rounded-[3px] bg-primary/15"
+            style={{ left: hover.left, width: hover.width }}
+          />
+        )}
+        <span
+          ref={mirrorRef}
+          aria-hidden
+          className="pointer-events-none invisible absolute left-0 top-0 whitespace-pre font-mono text-sm"
+        >
+          00000000
+        </span>
+      </div>
       {error && (
         <span className="flex items-center gap-1 text-xs text-danger">
           <CircleAlert className="h-3 w-3" />
