@@ -18,6 +18,7 @@ interface Props {
   onClose: () => void
   onComplete: () => void
   onReveal: (path: string) => void
+  onReopen: (path: string) => void
   onRetryExact: () => void
 }
 
@@ -34,6 +35,7 @@ export default function ExportOverlay({
   onClose,
   onComplete,
   onReveal,
+  onReopen,
   onRetryExact,
 }: Props) {
   const [showDetail, setShowDetail] = useState(false)
@@ -53,7 +55,7 @@ export default function ExportOverlay({
           <Running mode={mode} stage={stage} percent={percent} eta={eta} onCancel={onCancel} />
         )}
         {status === 'success' && result && (
-          <Success result={result} onClose={onComplete} onReveal={onReveal} />
+          <Success result={result} onClose={onComplete} onReveal={onReveal} onReopen={onReopen} />
         )}
         {status === 'failed' && failure && (
           <Failed
@@ -127,10 +129,12 @@ function Success({
   result,
   onClose,
   onReveal,
+  onReopen,
 }: {
   result: ExportResult
   onClose: () => void
   onReveal: (path: string) => void
+  onReopen: (path: string) => void
 }) {
   const drifted =
     Math.abs(result.actualDuration - (result.requestedEnd - result.requestedStart)) > 0.6
@@ -178,6 +182,14 @@ function Success({
         >
           在文件夹中显示
         </Button>
+        {result.replacedSource && (
+          <Button variant="secondary"
+            type="button"
+            onClick={() => onReopen(result.outputPath)}
+          >
+            重新打开
+          </Button>
+        )}
         <Button variant="default"
           type="button"
           onClick={onClose}

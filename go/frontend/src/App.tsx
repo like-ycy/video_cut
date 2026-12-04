@@ -462,6 +462,9 @@ export default function App() {
         onReveal={(path) => {
           RevealInFolder(path).catch(() => undefined)
         }}
+        onReopen={(path) => {
+          OpenPath(path).catch((e) => setOpenError(String(e)))
+        }}
         onRetryExact={handleRetryExact}
       />
 
