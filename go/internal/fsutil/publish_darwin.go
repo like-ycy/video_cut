@@ -23,7 +23,11 @@ func PublishNoReplace(tmp, final string) error {
 }
 
 // ReplaceFile 原子地把 tmp 替换到 final，final 可以是正在打开的源文件。
+// 临时文件由 os.CreateTemp 创建（0600），替换前恢复原文件的权限位。
 func ReplaceFile(tmp, final string) error {
+	if info, err := os.Stat(final); err == nil {
+		_ = os.Chmod(tmp, info.Mode().Perm())
+	}
 	if err := os.Rename(tmp, final); err != nil {
 		return fmt.Errorf("无法安全替换文件: %w", err)
 	}
