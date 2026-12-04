@@ -201,7 +201,9 @@ function TimeField({
   const inputRef = useRef<HTMLInputElement>(null)
   /** 等宽字体下测量单个字符宽度的隐藏参照。 */
   const mirrorRef = useRef<HTMLSpanElement>(null)
+  /** 滚轮累计量与最近一次方向；方向翻转时清零，避免反向仍按旧方向走。 */
   const wheelAccRef = useRef(0)
+  const wheelDirRef = useRef(0)
   /** 指针当前所在的段及该段像素范围，用于高亮。 */
   const [hover, setHover] = useState<{ segment: TimeSegment; left: number; width: number } | null>(
     null,
@@ -242,14 +244,24 @@ function TimeField({
       if (!hit) return
       e.preventDefault()
 
-      // 灵敏度控制：按累计 delta 换算格数；Firefox 的行模式按每行约 40px 折算
-      // （一格 3 行），保证一格滚轮就出一格。每次事件最多走 1 格。
+      // Firefox 行模式按每行约 40px 折算；Windows 整格滚轮约 100/120，
+      // 不再用“只扣阈值、保留余量”的算法——120 的余量会越滚越大，
+      // 反向滚动时旧余量仍是正向，导致倒着滚也继续增加。
       const delta = e.deltaMode === 1 ? e.deltaY * 40 : e.deltaY
-      wheelAccRef.current += delta
-      if (Math.abs(wheelAccRef.current) < WHEEL_STEP_THRESHOLD) return
+      const dir = Math.sign(delta)
+      if (dir === 0) return
 
-      const dir = Math.sign(wheelAccRef.current)
-      wheelAccRef.current -= dir * WHEEL_STEP_THRESHOLD
+      // 方向翻转即清空余量，反向第一格就按反方向走。
+      if (dir !== wheelDirRef.current) {
+        wheelDirRef.current = dir
+        wheelAccRef.current = 0
+      }
+
+      // 满一格（整格滚轮 100/120，或触控板累计够阈值）走一格并清零，
+      // 每格最多走一格，不保留余量。
+      wheelAccRef.current += Math.abs(delta)
+      if (wheelAccRef.current < WHEEL_STEP_THRESHOLD) return
+      wheelAccRef.current = 0
       adjustRef.current(hit.segment, dir)
     }
 
@@ -264,6 +276,7 @@ function TimeField({
     // 移出后丢弃半格余量并清除高亮。
     const onMouseLeave = () => {
       wheelAccRef.current = 0
+      wheelDirRef.current = 0
       setHover(null)
     }
 
@@ -276,6 +289,7 @@ function TimeField({
       input.removeEventListener('mousemove', onMouseMove)
       input.removeEventListener('mouseleave', onMouseLeave)
       wheelAccRef.current = 0
+      wheelDirRef.current = 0
       setHover(null)
     }
   }, [disabled])
