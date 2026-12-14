@@ -16,7 +16,6 @@ interface Props {
 }
 
 const TRACK_HEIGHT = 64
-const RULER_HEIGHT = 18
 const MIN_KEEP = 1 // 最短保留 1 秒
 
 /** 缩略图时间轴：左右手柄选择保留区间，拖动轨道任意位置可预览。 */
@@ -32,6 +31,7 @@ export default function ThumbTimeline({
   onScrub,
 }: Props) {
   const trackRef = useRef<HTMLDivElement | null>(null)
+  const grabOffset = useRef(0)
   const [width, setWidth] = useState(0)
   const [dragging, setDragging] = useState<'start' | 'end' | null>(null)
   const [scrubbing, setScrubbing] = useState(false)
@@ -40,14 +40,14 @@ export default function ThumbTimeline({
   useLayoutEffect(() => {
     const el = trackRef.current
     if (!el) return
-    const update = () => setWidth(el.clientWidth)
+    const update = () => setWidth(el.getBoundingClientRect().width)
     update()
     const ro = new ResizeObserver(update)
     ro.observe(el)
     return () => ro.disconnect()
   }, [])
 
-  const ratio = (t: number) => (duration > 0 && width > 0 ? (t / duration) * width : 0)
+  const ratio = (t: number) => (duration > 0 ? Math.min(1, Math.max(0, t / duration)) * width : 0)
   const timeAt = useCallback(
     (clientX: number) => {
       const el = trackRef.current
@@ -64,13 +64,16 @@ export default function ThumbTimeline({
     if (locked) return
     e.preventDefault()
     e.stopPropagation()
+    // 手柄位于选区外，按下点与裁剪边界之间的距离不应算进拖动量。
+    const rect = e.currentTarget.getBoundingClientRect()
+    grabOffset.current = e.clientX - (side === 'start' ? rect.right : rect.left)
     e.currentTarget.setPointerCapture(e.pointerId)
     setDragging(side)
     onScrub(side === 'start' ? start : end)
   }
   const moveHandle = (side: 'start' | 'end', e: ReactPointerEvent) => {
     if (dragging !== side) return
-    const t = timeAt(e.clientX)
+    const t = timeAt(e.clientX - grabOffset.current)
     if (side === 'start') {
       const next = Math.max(0, Math.min(t, Math.floor(end) - MIN_KEEP))
       onRangeChange(next, end)
@@ -121,19 +124,19 @@ export default function ThumbTimeline({
   const ticks = buildTicks(duration, width)
 
   return (
-    <div className="select-none">
+    <div className="cut-timeline select-none">
       <div
         ref={trackRef}
         onPointerDown={beginScrub}
         onPointerMove={moveScrub}
         onPointerUp={endScrub}
         onPointerCancel={endScrub}
-        className="relative overflow-hidden rounded-md border border-border bg-surface-2 touch-none"
+        className="relative touch-none rounded-control bg-surface-2"
         style={{ height: TRACK_HEIGHT }}
       >
         {/* 缩略图 */}
         {items.length > 0 && (
-          <div className="absolute inset-0 flex">
+          <div className="absolute inset-0 flex overflow-hidden rounded-control">
             {items.map((item) => (
               <div key={item.url} className="h-full flex-1 overflow-hidden">
                 <img
@@ -150,37 +153,33 @@ export default function ThumbTimeline({
 
         {/* 加载骨架：固定尺寸，不引起布局跳动 */}
         {loading && (
-          <div className="absolute inset-0 animate-pulse bg-surface-3 " />
+          <div className="absolute inset-0 rounded-control bg-surface-3 motion-safe:animate-pulse" />
         )}
         {!loading && items.length === 0 && (
-          <div className="absolute inset-0 flex items-center justify-center text-xs text-muted ">
+          <div className="absolute inset-0 z-10 flex items-center justify-center text-xs text-muted">
             缩略图不可用，仍可通过时间码裁剪
           </div>
         )}
 
         {/* 未保留区域压暗 */}
-        <div
-          className="pointer-events-none absolute inset-y-0 left-0 bg-media/65"
-          style={{ width: startX }}
-        />
-        <div
-          className="pointer-events-none absolute inset-y-0 right-0 bg-media/65"
-          style={{ width: Math.max(0, width - endX) }}
-        />
+        {items.length > 0 && (
+          <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-control">
+            <div className="absolute inset-y-0 left-0 bg-media/65" style={{ width: startX }} />
+            <div className="absolute inset-y-0 right-0 bg-media/65" style={{ width: width - endX }} />
+          </div>
+        )}
 
         {/* 保留区高亮边框 */}
         <div
-          className="pointer-events-none absolute inset-y-0 border-y-2 border-primary"
+          className="pointer-events-none absolute inset-y-0 border-y-[3px] border-primary"
           style={{ left: startX, width: Math.max(0, endX - startX) }}
         />
 
         {/* 播放头：与裁剪手柄视觉区分，使用白色细线 */}
         <div
-          className="pointer-events-none absolute inset-y-0 w-[2px] bg-white/90"
-          style={{ left: Math.max(0, playX - 1) }}
-        >
-          <div className="absolute -top-px left-1/2 h-1.5 w-1.5 -translate-x-1/2 rounded-full bg-white" />
-        </div>
+          className="cut-playhead pointer-events-none absolute z-10"
+          style={{ left: playX }}
+        />
 
         {/* 左右裁剪手柄 */}
         <Handle
@@ -204,12 +203,12 @@ export default function ThumbTimeline({
       </div>
 
       {/* 时间刻度 */}
-      <div className="relative mt-1" style={{ height: RULER_HEIGHT }}>
+      <div className="cut-ruler relative" style={{ backgroundSize: `${ratio(ticks[1] ?? duration) / 10}px 4px` }}>
         {ticks.map((t) => (
           <span
             key={t}
-            className="absolute -translate-x-1/2 font-mono text-[10px] text-muted"
-            style={{ left: ratio(t) }}
+            className="absolute font-mono text-[11px] text-muted"
+            style={{ left: `clamp(0px, ${ratio(t)}px - 4ch, 100% - 8ch)` }}
           >
             {formatTimecode(t)}
           </span>
@@ -244,15 +243,13 @@ function Handle({
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerUp}
       title={side === 'start' ? '拖动调整开始时间' : '拖动调整结束时间'}
-      className={`absolute inset-y-0 z-20 flex w-5 -translate-x-1/2 items-center justify-center touch-none
+      className={`cut-handle absolute inset-y-0 z-20 flex touch-none items-center justify-center
         ${disabled ? 'cursor-not-allowed opacity-50' : 'cursor-col-resize'}`}
+      data-side={side}
+      data-active={active}
       style={{ left: x }}
     >
-      <div
-        className={`h-full w-[6px] rounded-sm shadow-sm transition-colors
-          ${active ? 'bg-primary-hover ' : 'bg-primary '}`}
-      />
-      <div className="pointer-events-none absolute h-3.5 w-[2px] rounded-full bg-white/90" />
+      <div className="pointer-events-none h-5 w-[3px] rounded-full bg-white" />
     </div>
   )
 }
@@ -263,7 +260,7 @@ function buildTicks(duration: number, width: number): number[] {
   const target = Math.max(2, Math.floor(width / 90)) // 每个刻度约 90px
   const steps = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600]
   const rough = duration / target
-  let step = steps[steps.length - 1]
+  let step = Math.ceil(rough / 3600) * 3600
   for (const s of steps) {
     if (s >= rough) {
       step = s

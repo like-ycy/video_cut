@@ -1,30 +1,15 @@
 import { Film } from 'lucide-react'
 
-interface Props {
-  active: boolean
-  replacing: boolean
-}
-
-/**
- * 拖入文件时的全窗口提示浮层。
- * 无论当前是否有视频在预览都显示，pointer-events-none 保证不拦截原生 drop。
- */
-export default function DropOverlay({ active, replacing }: Props) {
-  if (!active) return null
-
+/** 已载入视频时提示替换。浮层不拦截原生 drop。 */
+export default function DropOverlay() {
   return (
-    <div className="pointer-events-none absolute inset-0 z-50 flex items-center justify-center bg-primary/10">
-      <div
-        className="flex flex-col items-center gap-3 rounded-lg border-2 border-dashed border-primary
-                   bg-surface px-10 py-8 shadow-lg"
-      >
-        <div className="flex h-12 w-12 items-center justify-center rounded-full bg-primary-soft text-primary ">
-          <Film className="h-6 w-6" />
+    <div className="pointer-events-none absolute inset-0 z-50 flex items-center justify-center bg-overlay">
+      <div className="flex items-center gap-4 rounded-dialog bg-surface px-7 py-5 shadow-dialog">
+        <Film className="size-6 text-primary" />
+        <div>
+          <p className="font-medium">松开即可替换当前视频</p>
+          <p className="mt-1 text-xs text-muted">每次打开一个视频</p>
         </div>
-        <p className="text-sm font-medium text-foreground">松开鼠标即可载入视频</p>
-        <p className="text-xs text-muted">
-          {replacing ? '将替换当前正在预览的视频' : '单次处理一个视频'}
-        </p>
       </div>
     </div>
   )

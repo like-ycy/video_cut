@@ -2,8 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { describeParseError, formatTimecode, parseTimecode } from '../lib/timecode'
 import type { TrimMode } from '../types'
 import { CircleAlert } from 'lucide-react'
-import { Input } from 'xwang-ui'
-import { Label } from 'xwang-ui'
+import { Input, Label } from 'xwang-ui'
 
 /** 时间码的三段：时、分、秒。 */
 type TimeSegment = 'h' | 'm' | 's'
@@ -127,8 +126,8 @@ export default function TimeCodeRow({
   }
 
   return (
-    <div className="flex flex-wrap items-start justify-between gap-3">
-      <div className="flex items-start gap-3">
+    <>
+      <div className="cut-times flex shrink-0 items-start gap-5">
         <TimeField
           label="开始时间"
           value={startText}
@@ -167,12 +166,12 @@ export default function TimeCodeRow({
         />
       </div>
 
-      <p className="max-w-[460px] pt-1 text-left text-pretty text-xs leading-5 text-muted">
+      <p className="cut-mode-note text-xs leading-5 text-muted">
         {mode === 'fast'
-          ? '极速模式优先复制原视频。支持的 H.264 素材只重编码开头，找不到安全接点时重编码所选片段。'
-          : '精准模式：严格按所选时间裁剪，高质量重编码，耗时较长'}
+          ? '优先复制原视频，必要时重编码'
+          : '按所选时间高质量重编码，耗时较长'}
       </p>
-    </div>
+    </>
   )
 }
 
@@ -295,13 +294,14 @@ function TimeField({
   }, [disabled])
 
   return (
-    <Label className="flex flex-col items-start gap-1 text-xs text-muted">
-      <span className="text-xs text-muted">{label}</span>
+    <Label className="cut-time-field">
+      <span className="text-[13px] text-muted">{label}</span>
       <div className="relative">
         <Input
           ref={inputRef}
           type="text"
           inputMode="numeric"
+          aria-label={label}
           value={value}
           disabled={disabled}
           placeholder={placeholder}

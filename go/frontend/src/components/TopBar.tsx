@@ -1,7 +1,8 @@
 import { Button } from 'xwang-ui'
+import { FolderOpen, Monitor, Moon, Sun, Target, X, Zap } from 'lucide-react'
+import appIcon from '../../../build/appicon.png'
 import type { MediaInfo, TrimMode } from '../types'
 import type { ThemePreference } from '../lib/theme'
-import { Zap, FolderOpen, Moon, Sun, Monitor, Target } from 'lucide-react'
 
 interface Props {
   media: MediaInfo | null
@@ -18,7 +19,21 @@ interface Props {
   onToggleTheme: () => void
 }
 
-/** 顶部工具栏：打开视频、当前文件名、模式切换、主题、版本信息。 */
+const modes = [
+  {
+    id: 'fast',
+    icon: Zap,
+    label: '极速模式',
+    description: '优先复制原视频。支持的 H.264 素材只重编码开头，找不到安全接点时重编码所选片段。',
+  },
+  {
+    id: 'exact',
+    icon: Target,
+    label: '精准模式',
+    description: '严格按所选时间裁剪，高质量重编码，耗时较长。',
+  },
+] as const
+
 export default function TopBar({
   media,
   mode,
@@ -37,109 +52,53 @@ export default function TopBar({
     themePreference === 'light' ? Sun : themePreference === 'dark' ? Moon : Monitor
 
   return (
-    <header className="h-14 shrink-0 border-b border-border bg-surface px-4 flex items-center gap-3">
-      <Button variant="secondary"
-        type="button"
-        onClick={onOpen}
-        disabled={locked}
-        className="flex items-center gap-2"
-      >
-        <FolderOpen className="w-4 h-4 text-muted" />
-        打开视频
-      </Button>
-
-      <Button variant="secondary"
-        type="button"
-        onClick={onClear}
-        disabled={!media || locked}
-
-      >
-        清空
-      </Button>
-
-      <div className="min-w-0 flex-1 flex items-baseline gap-2">
-        <span className="truncate text-sm font-medium text-foreground">
-          {media ? media.name : '未打开视频'}
-        </span>
-        {media && (
-          <span className="shrink-0 text-xs text-muted">
-            {media.width}×{media.height} · {media.videoCodec.toUpperCase()}
-            {media.audioCount > 1 ? ` · ${media.audioCount} 条音轨` : ''}
-          </span>
-        )}
+    <header className="cut-toolbar flex shrink-0 items-center gap-4 border-b border-border bg-surface">
+      <div className="flex shrink-0 items-center gap-2.5 text-[17px] font-semibold">
+        <img src={appIcon} className="size-8" alt="" />
+        <span className="cut-title">视频裁剪</span>
       </div>
 
-      <div className="shrink-0 flex items-center rounded-md border border-border bg-surface-2 p-0.5">
-        <ModeButton
-          active={mode === 'fast'}
-          disabled={locked}
-          onClick={() => onModeChange('fast')}
-          icon={<Zap className="w-3.5 h-3.5" />}
-          label="极速模式"
-        />
-        <ModeButton
-          active={mode === 'exact'}
-          disabled={locked}
-          onClick={() => onModeChange('exact')}
-          icon={<Target className="w-3.5 h-3.5" />}
-          label="精准模式"
-        />
+      {media && (
+        <>
+          <Button variant="secondary" type="button" onClick={onOpen} disabled={locked}>
+            <FolderOpen />打开视频
+          </Button>
+          <div className="flex min-w-0 items-center gap-2">
+            <div className="min-w-0">
+              <div className="truncate text-sm font-medium" title={media.path}>{media.name}</div>
+              <div className="truncate text-xs text-muted">
+                {media.width} × {media.height} · {media.videoCodec.toUpperCase()}
+                {media.audioCount > 1 ? ` · ${media.audioCount} 条音轨` : ''}
+              </div>
+            </div>
+            <Button variant="ghost" size="icon-sm" type="button" onClick={onClear}
+              disabled={locked} title="清空当前视频" aria-label="清空当前视频" className="text-muted">
+              <X />
+            </Button>
+          </div>
+        </>
+      )}
+
+      <div className="cut-modes ml-auto flex shrink-0 items-center gap-0.5 rounded-(--radius-panel) bg-surface-2 p-1" role="group" aria-label="裁剪模式">
+        {modes.map(({ id, icon: Icon, label, description }) => (
+          <button key={id} type="button" aria-pressed={mode === id} disabled={locked}
+            title={description} onClick={() => onModeChange(id)}>
+            <Icon size={15} aria-hidden="true" />{label}
+          </button>
+        ))}
       </div>
 
-      <Button variant="secondary"
-        type="button"
-        size="icon"
-        onClick={onToggleTheme}
-        title={`${themeLabel}（点击切换）`}
-        aria-label={themeLabel}
-        className="flex items-center justify-center"
-      >
-        <ThemeIcon className="w-4 h-4" />
-      </Button>
-
-      <Button variant="ghost"
-        type="button"
-        onClick={onCheckUpdate}
-        title="点击检查更新"
-        className="relative flex items-center gap-1.5"
-      >
-        <span>{version || '检查更新'}</span>
-        {hasUpdate && (
-          <span className="relative flex h-2 w-2">
-            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-info opacity-75" />
-            <span className="relative inline-flex h-2 w-2 rounded-full bg-info" />
-          </span>
-        )}
-      </Button>
+      <div className="flex shrink-0 items-center gap-1 border-l border-border pl-3">
+        <Button variant="ghost" type="button" size="icon" onClick={onToggleTheme}
+          title={`${themeLabel}（点击切换）`} aria-label={themeLabel} className="text-muted">
+          <ThemeIcon />
+        </Button>
+        <Button variant="ghost" type="button" size="sm" onClick={onCheckUpdate}
+          title="点击检查更新" className="text-xs text-muted">
+          {version || '检查更新'}
+          {hasUpdate && <span className="size-2 rounded-full bg-info" aria-label="有新版本" />}
+        </Button>
+      </div>
     </header>
-  )
-}
-
-function ModeButton({
-  active,
-  disabled,
-  onClick,
-  icon,
-  label,
-}: {
-  active: boolean
-  disabled: boolean
-  onClick: () => void
-  icon: React.ReactNode
-  label: string
-}) {
-  return (
-    <Button
-      variant={active ? 'secondary' : 'ghost'}
-      size="sm"
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      aria-pressed={active}
-      className={active ? 'text-primary' : 'text-muted'}
-    >
-      {icon}
-      {label}
-    </Button>
   )
 }

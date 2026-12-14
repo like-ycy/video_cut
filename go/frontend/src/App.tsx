@@ -230,10 +230,6 @@ export default function App() {
     window.addEventListener('dragend', onDrop)
 
     return () => {
-
-
-
-
       offOpened?.()
       offFailed?.()
       offReady?.()
@@ -383,64 +379,58 @@ export default function App() {
         </div>
       )}
 
-      <main className="flex min-h-0 flex-1 flex-col gap-4 px-5 py-4">
+      <main className="flex min-h-0 flex-1 flex-col">
         {!media ? (
-          <div className="flex flex-1 items-center justify-center">
-            <div className="w-full max-w-3xl">
-              <EmptyState onOpen={handleOpen} dragging={dropActive} />
-            </div>
-          </div>
+          <EmptyState onOpen={handleOpen} dragging={dropActive} />
         ) : (
           <>
-            <div className="flex min-h-0 flex-1 items-center justify-center">
-              <div className="w-full max-w-4xl">
-                <Player
-                  src={mediaURL}
-                  duration={media.duration}
-                  preparing={preparing}
-                  videoRef={videoRef}
-                  onTimeChange={setPlayhead}
-                />
-              </div>
+            <div className="cut-stage">
+              <Player
+                src={mediaURL}
+                duration={media.duration}
+                preparing={preparing}
+                videoRef={videoRef}
+                onTimeChange={setPlayhead}
+              />
             </div>
-
-            <div className="mx-auto flex w-full max-w-4xl flex-col gap-3">
-              <TimeCodeRow
-                mediaSeq={openSeqRef.current}
-                start={start}
-                end={end}
-                duration={media.duration}
-                mode={mode}
-                locked={locked}
-                onStart={(v) => setStart(v)}
-                onEnd={(v) => setEnd(v)}
-                startError={errors.start}
-                endError={errors.end}
-                onFormatError={handleFormatError}
-              />
-
-              <ThumbTimeline
-                duration={media.duration}
-                start={Math.min(Math.max(start, 0), media.duration)}
-                end={Math.min(Math.max(end, 0), media.duration)}
-                items={thumbs}
-                loading={thumbLoading}
-                playhead={playhead}
-                locked={locked}
-                onRangeChange={handleRangeChange}
-                onScrub={handleScrub}
-              />
+            <div className="cut-dock border-t border-border bg-surface">
+              <div className="mx-auto max-w-[1440px]">
+                <ThumbTimeline
+                  duration={media.duration}
+                  start={Math.min(Math.max(start, 0), media.duration)}
+                  end={Math.min(Math.max(end, 0), media.duration)}
+                  items={thumbs}
+                  loading={thumbLoading}
+                  playhead={playhead}
+                  locked={locked}
+                  onRangeChange={handleRangeChange}
+                  onScrub={handleScrub}
+                />
+                <BottomBar
+                  kept={kept}
+                  canExport={!hasError}
+                  exporting={exporting}
+                  onExport={handleExport}
+                >
+                  <TimeCodeRow
+                    mediaSeq={openSeqRef.current}
+                    start={start}
+                    end={end}
+                    duration={media.duration}
+                    mode={mode}
+                    locked={locked}
+                    onStart={(v) => setStart(v)}
+                    onEnd={(v) => setEnd(v)}
+                    startError={errors.start}
+                    endError={errors.end}
+                    onFormatError={handleFormatError}
+                  />
+                </BottomBar>
+              </div>
             </div>
           </>
         )}
       </main>
-
-      <BottomBar
-        kept={kept}
-        canExport={Boolean(media) && !hasError}
-        exporting={exporting}
-        onExport={handleExport}
-      />
 
       <ExportOverlay
         status={exportStatus}
@@ -461,8 +451,7 @@ export default function App() {
         onRetryExact={handleRetryExact}
       />
 
-      <DropOverlay active={dropActive} replacing={Boolean(media)} />
-
+      {dropActive && media && <DropOverlay />}
     </div>
   )
 }

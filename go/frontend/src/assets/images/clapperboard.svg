@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="184" viewBox="0 0 360 184" fill="none">
+  <defs>
+    <linearGradient id="body" x1=".16" x2=".74" y2="1">
+      <stop stop-color="#9cd7ff"/><stop offset=".47" stop-color="#559cff"/><stop offset="1" stop-color="#2054e6"/>
+    </linearGradient>
+    <linearGradient id="edge" x2=".5" y2="1">
+      <stop stop-color="white"/><stop offset="1" stop-color="#86b8ff"/>
+    </linearGradient>
+    <linearGradient id="slate" x1=".05" x2=".95" y2=".36">
+      <stop stop-color="#112e9c"/><stop offset="1" stop-color="#326bff"/>
+    </linearGradient>
+    <linearGradient id="stripe" x1="0" x2="0" y2="1">
+      <stop stop-color="white"/><stop offset="1" stop-color="#c9e6ff"/>
+    </linearGradient>
+    <filter id="shadow" x="-.5" y="-.8" width="2" height="2.6">
+      <feDropShadow dx="0" dy="5" stdDeviation="5" flood-color="#173cbe" flood-opacity=".24"/>
+    </filter>
+    <filter id="soft" x="-.4" y="-2" width="1.8" height="5"><feGaussianBlur stdDeviation="6"/></filter>
+    <g id="bar">
+      <rect width="144" height="21" rx="4" fill="url(#slate)" stroke="url(#edge)"/>
+      <path d="M16 0h17L19 21H2zm34 0h17L53 21H36zm34 0h17L87 21H70zm34 0h17l-14 21h-17Z" fill="url(#stripe)"/>
+    </g>
+    <path id="spark" d="M0-10C1-3 3-1 10 0 3 1 1 3 0 10-1 3-3 1-10 0-3-1-1-3 0-10Z" />
+  </defs>
+  <ellipse cx="182" cy="163" rx="88" ry="9" fill="#487fff" opacity=".22" filter="url(#soft)"/>
+  <ellipse cx="178" cy="98" rx="154" ry="46" transform="rotate(-8 178 98)" stroke="#6a9cff" stroke-dasharray="4 5" opacity=".49"/>
+  <use href="#spark" transform="translate(75 48)" fill="#6297ff"/>
+  <use href="#spark" transform="translate(52 126) scale(.6)" fill="#87baff"/>
+  <use href="#spark" transform="translate(295 96) scale(.85)" fill="#588bff"/>
+  <circle cx="93" cy="99" r="4" fill="#8bb9ff"/>
+  <circle cx="287" cy="49" r="3" fill="#669dff"/>
+  <g transform="translate(104 76) rotate(-6)">
+    <rect x="3" y="8" width="144" height="88" rx="13" fill="#194dd3"/>
+    <rect y="5" width="144" height="88" rx="12" fill="url(#body)" stroke="url(#edge)" stroke-width="1.5" filter="url(#shadow)"/>
+    <path d="M1 15h142v10C89 34 74 68 1 80Z" fill="white" opacity=".12"/>
+    <use href="#bar" filter="url(#shadow)"/>
+    <g transform="rotate(-14 6 0) translate(0 -23)">
+      <use href="#bar" transform="translate(144 0) scale(-1 1)" filter="url(#shadow)"/>
+    </g>
+    <path d="M-1-9q0-5 5-5h8l15 27q3 8-5 8H4q-5 0-5-5Z" fill="#294cbf" stroke="#89b8ff" stroke-width="1.5"/>
+    <circle cx="7" cy="-6" r="3" fill="url(#stripe)"/>
+    <circle cx="7" cy="13" r="3" fill="url(#stripe)"/>
+    <circle cx="19" cy="13" r="3" fill="url(#stripe)"/>
+    <path d="M60 42q0-7 7-4l28 16q6 4 0 8L67 78q-7 3-7-4Z" fill="#1847dd" opacity=".55"/>
+    <path d="M59 40q0-7 7-4l28 16q6 4 0 8L66 76q-7 3-7-4Z" fill="url(#stripe)" stroke="white" filter="url(#shadow)"/>
+  </g>
+</svg>

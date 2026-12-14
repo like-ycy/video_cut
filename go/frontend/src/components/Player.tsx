@@ -104,14 +104,13 @@ export default function Player({ src, duration, preparing, videoRef, onTimeChang
   const progress = duration > 0 ? Math.min(100, (current / duration) * 100) : 0
 
   return (
-    <div className="flex flex-col gap-2">
+    <div className="cut-player overflow-hidden rounded-dialog bg-media text-on-media shadow-card">
       <div
         ref={playerRef}
         tabIndex={0}
         onKeyDown={onPlayerKeyDown}
         onClick={() => playerRef.current?.focus()}
-        className="relative w-full aspect-video bg-media rounded-lg overflow-hidden outline-none
-                   focus:ring-2 focus:ring-primary/40"
+        className="relative aspect-video w-full overflow-hidden outline-none focus-visible:inset-ring-2 focus-visible:inset-ring-primary"
         aria-label="视频播放区域，点击后可按左右方向键快退/快进"
       >
         {preparing && (
@@ -146,21 +145,19 @@ export default function Player({ src, duration, preparing, videoRef, onTimeChang
       </div>
 
       {/* 播放控制条 */}
-      <div className="flex items-center gap-3">
-        <Button variant="secondary" size="icon"
+      <div className="cut-playback flex items-center gap-3 px-4 font-mono text-xs">
+        <Button variant="ghost" size="icon"
           type="button"
           onClick={toggle}
           disabled={!src || preparing}
-          className="flex items-center justify-center"
+          className="cut-play-button"
           title={playing ? '暂停' : '播放'}
           aria-label={playing ? '暂停' : '播放'}
         >
-          {playing ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+          {playing ? <Pause fill="currentColor" /> : <Play fill="currentColor" />}
         </Button>
 
-        <span className="w-[92px] shrink-0 font-mono text-xs text-foreground">
-          {formatTimecode(current)}
-        </span>
+        <span>{formatTimecode(current)}</span>
 
         <div
           ref={barRef}
@@ -168,23 +165,17 @@ export default function Player({ src, duration, preparing, videoRef, onTimeChang
           onPointerMove={onBarPointerMove}
           onPointerUp={onBarPointerUp}
           onPointerCancel={onBarPointerUp}
-          className="group relative h-2.5 flex-1 cursor-pointer touch-none select-none rounded-full border border-border-strong bg-surface-3 "
+          className="group relative flex h-6 flex-1 cursor-pointer touch-none select-none items-center"
           title="拖动或点击跳转到指定位置"
         >
-          <div
-            className="absolute inset-y-0 left-0 rounded-full bg-primary "
-            style={{ width: `${progress}%` }}
-          />
-          <div
-            className="absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full
-                       bg-primary opacity-0 transition-opacity group-hover:opacity-100"
-            style={{ left: `${progress}%` }}
-          />
+          <div className="h-1 w-full rounded-full bg-white/25">
+            <div className="relative h-full rounded-full bg-primary-hover" style={{ width: `${progress}%` }}>
+              <div className="absolute top-1/2 right-0 size-2.5 translate-x-1/2 -translate-y-1/2 rounded-full bg-white transition-transform group-hover:scale-125" />
+            </div>
+          </div>
         </div>
 
-        <span className="w-[92px] shrink-0 text-right font-mono text-xs text-muted">
-          {formatTimecode(duration)}
-        </span>
+        <span className="opacity-80">{formatTimecode(duration)}</span>
       </div>
     </div>
   )
