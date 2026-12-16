@@ -28,7 +28,7 @@
 
 | 层 | 选型 |
 | --- | --- |
-| 桌面框架 | Wails v3.1（Go 1.26） |
+| 桌面框架 | Wails v3.1（Go 1.27） |
 | 前端 | React 19 + TypeScript + Vite 8 |
 | 样式 | Tailwind CSS 4 |
 | UI 组件 | [xwang-ui](https://github.com/like-ycy/xwang-ui) v0.1.1（GitHub 依赖，封装 Radix primitives）+ lucide-react |
@@ -41,7 +41,7 @@
 
 | 依赖 | 说明 |
 | --- | --- |
-| Go | 1.26 及以上（`go version` 查看） |
+| Go | 1.27 及以上（`go version` 查看） |
 | Node.js | 18 及以上，用于构建前端 |
 | FFmpeg | **必需**。且 `ffmpeg`、`ffprobe` 两个命令都必须能从系统 PATH 中找到 |
 | Wails CLI | 可选，用于 `wails3 task dev` / `wails3 task package` |
