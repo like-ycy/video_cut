@@ -1,4 +1,5 @@
 import { Button } from 'xwang-ui'
+import { Events } from '@wailsio/runtime'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTheme } from './hooks/useTheme'
 import BottomBar from './components/BottomBar'
@@ -27,8 +28,7 @@ import {
   OpenPath,
   OpenVideoDialog,
   RevealInFolder,
-} from '../wailsjs/go/main/App'
-import { EventsOn, OnFileDrop, OnFileDropOff } from '../wailsjs/runtime'
+} from '../wailsjs/videocut/app'
 
 const MIN_KEEP = 1
 
@@ -79,6 +79,11 @@ function hasFiles(e: DragEvent): boolean {
   return types ? Array.from(types).includes('Files') : false
 }
 
+/** 订阅后端事件并解包 v3 的 event.data。 */
+function on<T>(event: string, handler: (payload: T) => void) {
+  return Events.On(event, (ev) => handler(ev.data as T))
+}
+
 export default function App() {
   const { preference, themeLabel, toggleTheme } = useTheme()
   const videoRef = useRef<HTMLVideoElement | null>(null)
@@ -116,7 +121,7 @@ export default function App() {
   useEffect(() => {
     GetAppVersion().then((v) => setAppVersion(v)).catch(() => undefined)
 
-    const offOpened = EventsOn('video:opened', (payload: OpenedEvent) => {
+    const offOpened = on('video:opened', (payload: OpenedEvent) => {
       if (!payload || typeof payload.seq !== 'number') return
       const { seq, info } = payload
       openSeqRef.current = seq
@@ -141,12 +146,12 @@ export default function App() {
         .catch(() => undefined)
     })
 
-    const offFailed = EventsOn('video:failed', (message: string) => {
+    const offFailed = on('video:failed', (message: string) => {
       setOpenError(message)
       setThumbLoading(false)
     })
 
-    const offReady = EventsOn('preview:ready', (payload: PreviewReadyEvent) => {
+    const offReady = on('preview:ready', (payload: PreviewReadyEvent) => {
       if (payload?.seq !== openSeqRef.current) return
       setPreparing(false)
       if (payload.ready) {
@@ -159,47 +164,33 @@ export default function App() {
       }
     })
 
-    const offThumbProg = EventsOn('thumb:progress', (payload: ThumbProgressEvent) => {
+    const offThumbProg = on('thumb:progress', (payload: ThumbProgressEvent) => {
       if (payload?.seq === openSeqRef.current) setThumbLoading(true)
     })
-    const offThumbDone = EventsOn('thumb:done', (payload: ThumbDoneEvent) => {
+    const offThumbDone = on('thumb:done', (payload: ThumbDoneEvent) => {
       if (payload?.seq !== openSeqRef.current) return
       setThumbs(payload?.items ?? [])
       setThumbLoading(false)
     })
 
-    const offStart = EventsOn('export:start', (payload: ExportStartEvent) => {
+    const offStart = on('export:start', (payload: ExportStartEvent) => {
       exportSeqRef.current = payload?.seq ?? 0
     })
-    const offProg = EventsOn('export:progress', (payload: ExportProgressEvent) => {
+    const offProg = on('export:progress', (payload: ExportProgressEvent) => {
       if (payload?.seq !== exportSeqRef.current) return
       setPercent(payload.progress?.percent ?? 0)
       setEta(payload.progress?.etaSeconds ?? 0)
     })
-    const offDone = EventsOn('export:done', (payload: ExportDoneEvent) => {
+    const offDone = on('export:done', (payload: ExportDoneEvent) => {
       if (payload?.seq !== exportSeqRef.current) return
       setResult(payload.result)
       setExportStatus('success')
     })
-    const offFail = EventsOn('export:failed', (payload: ExportFailedEvent) => {
+    const offFail = on('export:failed', (payload: ExportFailedEvent) => {
       if (payload?.seq !== exportSeqRef.current) return
       setFailure({ message: payload?.message ?? '裁剪失败', detail: payload?.detail ?? '' })
       setExportStatus('failed')
     })
-
-    // 拖放文件。必须用 runtime.OnFileDrop 注册：它会在 drop 时阻止 WebView 的默认行为
-    // （否则 WebView 会自己用新窗口播放被拖入的视频），并把文件解析成绝对路径后回调。
-    // 第二个参数传 false：整窗口都可接收，而不是只有带 --wails-drop-target 样式的元素。
-    OnFileDrop((_x: number, _y: number, paths: string[]) => {
-      dragDepth.current = 0
-      setDropActive(false)
-      if (!paths || paths.length === 0) return
-      if (paths.length > 1) {
-        setOpenError('一次只能处理一个视频')
-        return
-      }
-      OpenPath(paths[0]).catch(() => undefined)
-    }, false)
 
     // DOM 事件只负责拖拽时的视觉反馈
     const onDragEnter = (e: DragEvent) => {
@@ -217,7 +208,7 @@ export default function App() {
       dragDepth.current = Math.max(0, dragDepth.current - 1)
       if (dragDepth.current === 0) setDropActive(false)
     }
-    // OnFileDrop 已经阻止了默认行为，这里再兜一层，并顺手收起拖拽提示。
+    // Wails v3 runtime 已阻止 WebView 默认行为，这里再兜一层，并顺手收起拖拽提示。
     const onDrop = (e: DragEvent) => {
       dragDepth.current = 0
       setDropActive(false)
@@ -239,7 +230,6 @@ export default function App() {
       offProg?.()
       offDone?.()
       offFail?.()
-      OnFileDropOff()
       window.removeEventListener('dragenter', onDragEnter)
       window.removeEventListener('dragover', onDragOver)
       window.removeEventListener('dragleave', onDragLeave)
@@ -341,7 +331,10 @@ export default function App() {
   const handleCheckUpdate = useCallback(async () => { await (window as any).checkForUpdates?.() }, [])
 
   return (
-    <div className="relative flex h-screen flex-col overflow-hidden bg-background text-foreground">
+    <div
+      className="relative flex h-screen flex-col overflow-hidden bg-background text-foreground"
+      data-file-drop-target=""
+    >
       <TopBar
         media={media}
         mode={mode}

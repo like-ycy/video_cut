@@ -1,5 +1,5 @@
-import { GetSystemAppearance } from '../../wailsjs/go/main/App'
-import { WindowSetBackgroundColour } from '../../wailsjs/runtime'
+import { Window } from '@wailsio/runtime'
+import { GetSystemAppearance } from '../../wailsjs/videocut/app'
 
 /** 主题偏好：亮色 / 暗色 / 跟随系统。 */
 
@@ -54,7 +54,7 @@ function applyNativeBackground(resolved: ResolvedTheme) {
   try {
     // 浏览器调试环境下 runtime 可能不可用，忽略失败即可。
     const [r, g, b] = NATIVE_BG[resolved]
-    WindowSetBackgroundColour(r, g, b, 1)
+    void Window.SetBackgroundColour(r, g, b, 1).catch(() => undefined)
   } catch {
     /* ignore */
   }

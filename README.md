@@ -1,6 +1,6 @@
 # 视频裁剪（videocut）
 
-一个本地运行的桌面视频裁剪工具。基于 [Wails v2](https://wails.io/)（Go + WebView），界面用 React 编写，媒体处理全部交给本机已安装的 FFmpeg。
+一个本地运行的桌面视频裁剪工具。基于 [Wails v3](https://v3.wails.io/)（Go + WebView），界面用 React 编写，媒体处理全部交给本机已安装的 FFmpeg。
 
 打开视频 → 拖动或输入时间码选定片段 → 选择导出模式 → 保存。整个过程不联网裁剪、不上传，原始文件永不被覆盖。
 
@@ -28,7 +28,7 @@
 
 | 层 | 选型 |
 | --- | --- |
-| 桌面框架 | Wails v2.16（Go 1.26） |
+| 桌面框架 | Wails v3.1（Go 1.26） |
 | 前端 | React 19 + TypeScript + Vite 8 |
 | 样式 | Tailwind CSS 4 |
 | UI 组件 | [xwang-ui](https://github.com/like-ycy/xwang-ui) v0.1.1（GitHub 依赖，封装 Radix primitives）+ lucide-react |
@@ -44,7 +44,7 @@
 | Go | 1.26 及以上（`go version` 查看） |
 | Node.js | 18 及以上，用于构建前端 |
 | FFmpeg | **必需**。且 `ffmpeg`、`ffprobe` 两个命令都必须能从系统 PATH 中找到 |
-| Wails CLI | 可选，用于 `wails dev` / `wails build` |
+| Wails CLI | 可选，用于 `wails3 task dev` / `wails3 task package` |
 
 安装 FFmpeg：
 
@@ -69,7 +69,7 @@ ffprobe -version
 安装 Wails CLI：
 
 ```bash
-go install github.com/wailsapp/wails/v2/cmd/wails@latest
+go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
 ```
 
 ---
@@ -78,9 +78,9 @@ go install github.com/wailsapp/wails/v2/cmd/wails@latest
 
 ```bash
 # 1. 开发模式（前端热重载；首次会自动执行 npm ci）
-cd go && wails dev
+cd go && wails3 task dev
 
-# 2. 发布构建：wails build → 组装 dist → 归档，一条命令
+# 2. 发布构建：wails3 构建 → 组装 dist → 归档，一条命令
 tools/build.sh
 
 # 只重新组装与归档（复用 go/build/bin 里已有产物）
@@ -100,12 +100,11 @@ tools/build.sh -v 1.2.0
 
 > `npm ci` 需要能访问 `github.com`：前端依赖里的 `xwang-ui` 是以 git 方式引用的公共组件库。
 
-直接调 `wails` 也可以，但要自己补 `-clean` 与版本号注入：
+直接调 wails3 任务也可以，版本号通过 `VERSION_ARG` 注入：
 
 ```bash
 cd go
-wails build -clean -platform darwin/universal \
-  -ldflags "-X videocut/internal/version.Version=0.1.12"
+wails3 task package VERSION_ARG=0.1.12
 ```
 
 ---
@@ -117,7 +116,8 @@ video_cut/
 ├── go/                      # Go 模块根 = Wails 项目根
 │   ├── main.go              # 入口：窗口配置、静态资源、媒体服务挂载、关闭前确认
 │   ├── app.go               # 暴露给前端的绑定方法，以及全部事件名定义
-│   ├── wails.json           # Wails 项目配置
+│   ├── build/config.yml     # Wails v3 项目配置（info、dev_mode）
+│   ├── Taskfile.yml         # Wails v3 构建任务入口
 │   ├── frontend/
 │   │   ├── src/
 │   │   │   ├── App.tsx      # 主界面状态编排、后端事件订阅
@@ -126,7 +126,7 @@ video_cut/
 │   │   │   ├── hooks/       # useTheme 等前端 hooks
 │   │   │   ├── lib/         # 时间码解析格式化、主题偏好
 │   │   │   └── types.ts     # 与 Go 结构体对应的前端类型
-│   │   └── wailsjs/         # Wails 自动生成的 Go 方法绑定（勿手动编辑）
+│   │   └── wailsjs/         # Wails v3 自动生成的 TypeScript 绑定（刻意入库，勿手动编辑）
 │   ├── internal/
 │   │   ├── appearance/      # 读取系统外观（macOS 原生 AppleInterfaceStyle）
 │   │   ├── export/          # 两种模式的裁剪导出
@@ -176,7 +176,7 @@ WebView 不能直接通过 `file://` 播放本地文件，因此应用启动时�
 
 ### 前后端通信
 
-前端通过 `EventsOn` 订阅后端事件，所有事件都带 `seq` 序号——切换视频或发起新导出时序号递增，前端据此丢弃过期消息，避免旧任务的进度条串台。
+前端通过 `@wailsio/runtime` 的 `Events.On` 订阅后端事件（回调参数为 `{ name, data }`，业务只消费 `data`），所有事件都带 `seq` 序号——切换视频或发起新导出时序号递增，前端据此丢弃过期消息，避免旧任务的进度条串台。
 
 | 事件 | 时机 |
 | --- | --- |
@@ -211,7 +211,7 @@ WebView 不能直接通过 `file://` 播放本地文件，因此应用启动时�
 4. 安装时后台脚本等待当前进程退出后替换应用本体（macOS 替换 `.app`，Windows 替换可执行文件），再重新拉起
 5. 导出进行中禁止触发安装，避免打断任务
 
-本地若用 `wails dev`，应用包通常不是标准安装形态，更新流程仅适合正式构建产物联调。
+本地若用 `wails3 task dev`，应用包通常不是标准安装形态，更新流程仅适合正式构建产物联调。
 
 ---
 

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/wailsapp/wails/v2/pkg/runtime"
+	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"videocut/internal/appearance"
 	"videocut/internal/export"
@@ -89,34 +89,35 @@ func NewApp() (*App, error) {
 	return a, nil
 }
 
-// startup 在应用启动时调用。
-func (a *App) startup(ctx context.Context) {
+// ServiceStartup 在应用启动时调用。
+func (a *App) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
 	a.ctx = ctx
 
 	// 提前解析一次 FFmpeg，失败时前端打开视频会立刻得到可读原因
 	if p, err := ffmpeg.Resolve(); err != nil {
-		runtime.LogError(ctx, "FFmpeg 未找到: "+err.Error())
+		a.logErrorf("FFmpeg 未找到: %v", err)
 	} else {
-		runtime.LogInfo(ctx, "FFmpeg: "+p.FFmpeg)
+		a.logInfof("FFmpeg: %s", p.FFmpeg)
 	}
 
 	// 启动本地媒体服务（仅监听 127.0.0.1）
 	base, err := a.media.Start()
 	if err != nil {
-		runtime.LogError(ctx, "媒体服务启动失败: "+err.Error())
+		a.logErrorf("媒体服务启动失败: %v", err)
 	} else {
 		a.mu.Lock()
 		a.mediaBase = base
 		a.mu.Unlock()
-		runtime.LogInfo(ctx, "媒体服务: "+base)
+		a.logInfof("媒体服务: %s", base)
 	}
 
 	// 启动后异步检查更新，不阻塞界面启动
 	updatecore.Start(a.Updates)
+	return nil
 }
 
-// shutdown 在应用退出时清理临时文件并停止任务。
-func (a *App) shutdown(ctx context.Context) {
+// ServiceShutdown 在应用退出时清理临时文件并停止任务。
+func (a *App) ServiceShutdown() error {
 	a.stopOpenProbe()
 	a.jobsMu.Lock()
 	a.cancelPreviewTasks()
@@ -127,6 +128,71 @@ func (a *App) shutdown(ctx context.Context) {
 	if a.tmpRoot != "" {
 		_ = os.RemoveAll(a.tmpRoot)
 	}
+	return nil
+}
+
+func (a *App) emit(event string, payload any) {
+	if a.ctx == nil {
+		return
+	}
+	if desktop := application.Get(); desktop != nil {
+		desktop.Event.Emit(event, payload)
+	}
+}
+
+func (a *App) logInfof(format string, args ...any) {
+	if desktop := application.Get(); desktop != nil && desktop.Logger != nil {
+		desktop.Logger.Info(fmt.Sprintf(format, args...))
+	}
+}
+
+func (a *App) logErrorf(format string, args ...any) {
+	if desktop := application.Get(); desktop != nil && desktop.Logger != nil {
+		desktop.Logger.Error(fmt.Sprintf(format, args...))
+	}
+}
+
+// isExporting 报告当前是否处于导出中。
+func (a *App) isExporting() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.exporting
+}
+
+// handleDroppedFiles 处理整窗口拖入的文件：一次只接受一个视频。
+func (a *App) handleDroppedFiles(paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	if len(paths) > 1 {
+		a.emit(EventVideoFailed, "一次只能处理一个视频")
+		return
+	}
+	// 探测视频可能耗时数秒，放到后台，避免阻塞窗口事件循环。
+	path := paths[0]
+	go func() { _ = a.OpenPath(path) }()
+}
+
+// confirmCloseWhileExporting 弹出确认框：继续导出，或取消导出后执行 onConfirm。
+func (a *App) confirmCloseWhileExporting(onConfirm func()) {
+	desktop := application.Get()
+	if desktop == nil {
+		return
+	}
+	dialog := desktop.Dialog.Question().
+		SetTitle("正在导出视频").
+		SetMessage("导出尚未完成，关闭窗口将取消本次导出。确定要关闭吗？")
+	confirm := dialog.AddButton("取消导出并关闭")
+	keep := dialog.AddButton("继续导出")
+	dialog.SetDefaultButton(keep)
+	dialog.SetCancelButton(keep)
+	confirm.OnClick(func() {
+		go func() {
+			a.CancelExport()
+			onConfirm()
+		}()
+	})
+	dialog.Show()
 }
 
 // EnvInfo 返回运行环境信息，用于排查问题。
@@ -147,15 +213,14 @@ func (a *App) GetEnv() EnvInfo {
 
 // OpenVideoDialog 打开系统文件选择框并载入视频。
 func (a *App) OpenVideoDialog() error {
-	if a.ctx == nil {
+	desktop := application.Get()
+	if a.ctx == nil || desktop == nil {
 		return fmt.Errorf("应用尚未就绪")
 	}
-	path, err := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
-		Title: "选择视频",
-		Filters: []runtime.FileFilter{
-			{DisplayName: "视频文件", Pattern: "*.mp4;*.mov;*.mkv;*.m4v;*.webm;*.avi"},
-		},
-	})
+	path, err := desktop.Dialog.OpenFile().
+		SetTitle("选择视频").
+		AddFilter("视频文件", "*.mp4;*.mov;*.mkv;*.m4v;*.webm;*.avi").
+		PromptForSingleSelection()
 	if err != nil {
 		return err
 	}
@@ -204,7 +269,7 @@ func (a *App) OpenPath(path string) error {
 	a.cancelPreviewTasks()
 	a.clearProxyCache()
 	a.media.SetOriginal(path)
-	runtime.EventsEmit(a.ctx, EventVideoOpened, map[string]interface{}{"seq": seq, "info": info})
+	a.emit(EventVideoOpened, map[string]interface{}{"seq": seq, "info": info})
 	a.startThumbnails(seq, path, info.Duration)
 
 	// WebView 无法直接播放时，后台生成预览代理
@@ -262,7 +327,7 @@ func (a *App) isCurrentOpenProbe(seq int) bool {
 
 func (a *App) emitOpenFailure(seq int, message string) {
 	if a.isCurrentOpenProbe(seq) {
-		runtime.EventsEmit(a.ctx, EventVideoFailed, message)
+		a.emit(EventVideoFailed, message)
 	}
 }
 
@@ -282,7 +347,7 @@ func (a *App) startThumbnails(seq int, path string, duration float64) {
 	a.thumbs.Start(path, duration, 15,
 		func(done, total int) {
 			if a.currentOpen(seq) {
-				runtime.EventsEmit(a.ctx, EventThumbProgress, map[string]int{"seq": seq, "done": done, "total": total})
+				a.emit(EventThumbProgress, map[string]int{"seq": seq, "done": done, "total": total})
 			}
 		},
 		func(items []thumbnail.Item, err error) {
@@ -290,7 +355,7 @@ func (a *App) startThumbnails(seq int, path string, duration float64) {
 				return
 			}
 			if err != nil {
-				runtime.EventsEmit(a.ctx, EventThumbDone, map[string]interface{}{"seq": seq, "items": []thumbnail.Item{}, "error": err.Error()})
+				a.emit(EventThumbDone, map[string]interface{}{"seq": seq, "items": []thumbnail.Item{}, "error": err.Error()})
 				return
 			}
 			// 补全为可访问的完整地址
@@ -302,7 +367,7 @@ func (a *App) startThumbnails(seq int, path string, duration float64) {
 				full[i] = it
 				full[i].URL = base + it.URL
 			}
-			runtime.EventsEmit(a.ctx, EventThumbDone, map[string]interface{}{"seq": seq, "items": full, "error": ""})
+			a.emit(EventThumbDone, map[string]interface{}{"seq": seq, "items": full, "error": ""})
 		},
 	)
 }
@@ -332,7 +397,7 @@ func (a *App) startProxy(seq int, path string) {
 		}
 		if err != nil || out == "" {
 			if a.currentOpen(seq) {
-				runtime.EventsEmit(a.ctx, EventPreviewReady, map[string]interface{}{"seq": seq, "ready": false})
+				a.emit(EventPreviewReady, map[string]interface{}{"seq": seq, "ready": false})
 			}
 			return
 		}
@@ -343,7 +408,7 @@ func (a *App) startProxy(seq int, path string) {
 		}
 		a.media.SetCurrent(out)
 		a.mu.Unlock()
-		runtime.EventsEmit(a.ctx, EventPreviewReady, map[string]interface{}{"seq": seq, "ready": true})
+		a.emit(EventPreviewReady, map[string]interface{}{"seq": seq, "ready": true})
 	}()
 }
 
@@ -470,11 +535,19 @@ func (a *App) ExportVideo(mode string, start, end float64) (string, error) {
 
 	// 目录选择对话框：允许导出到其他磁盘（如从移动硬盘导到本机固态），
 	// 避免 FFmpeg 边读移动硬盘边写移动硬盘造成速度骤降。
-	dir, err := runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
-		Title:                "选择导出目录",
-		DefaultDirectory:     filepath.Dir(src),
-		CanCreateDirectories: true,
-	})
+	desktop := application.Get()
+	if desktop == nil {
+		return "", fmt.Errorf("应用尚未就绪")
+	}
+	dirDialog := desktop.Dialog.OpenFile().
+		SetTitle("选择导出目录").
+		CanCreateDirectories(true).
+		CanChooseDirectories(true).
+		CanChooseFiles(false)
+	if defaultDir := filepath.Dir(src); defaultDir != "" {
+		dirDialog.SetDirectory(defaultDir)
+	}
+	dir, err := dirDialog.PromptForSingleSelection()
 	if err != nil {
 		return "", err
 	}
@@ -508,7 +581,7 @@ func (a *App) ExportVideo(mode string, start, end float64) (string, error) {
 
 	// 导出不需要预览，先释放代理与缩略图任务占用的 CPU、磁盘和缓存文件。
 	a.cancelPreviewTasks()
-	runtime.EventsEmit(a.ctx, EventPreviewReady, map[string]interface{}{"seq": openSeq, "ready": false})
+	a.emit(EventPreviewReady, map[string]interface{}{"seq": openSeq, "ready": false})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	a.mu.Lock()
@@ -524,7 +597,7 @@ func (a *App) ExportVideo(mode string, start, end float64) (string, error) {
 	seq := a.exportSeq
 	a.mu.Unlock()
 
-	runtime.EventsEmit(a.ctx, EventExportStart, map[string]interface{}{"mode": string(m), "seq": seq})
+	a.emit(EventExportStart, map[string]interface{}{"mode": string(m), "seq": seq})
 
 	go func() {
 		defer func() {
@@ -558,20 +631,20 @@ func (a *App) ExportVideo(mode string, start, end float64) (string, error) {
 		}
 
 		onProg := func(p export.Progress) {
-			runtime.EventsEmit(a.ctx, EventExportProg, map[string]interface{}{"seq": seq, "progress": p})
+			a.emit(EventExportProg, map[string]interface{}{"seq": seq, "progress": p})
 		}
 
 		result, err := export.Run(ctx, req, onProg)
 		if err != nil {
 			if ctx.Err() != nil {
-				runtime.EventsEmit(a.ctx, EventExportFailed, map[string]interface{}{
+				a.emit(EventExportFailed, map[string]interface{}{
 					"message": "已取消导出",
 					"detail":  "",
 					"seq":     seq,
 				})
 				return
 			}
-			runtime.EventsEmit(a.ctx, EventExportFailed, map[string]interface{}{
+			a.emit(EventExportFailed, map[string]interface{}{
 				"message": err.Error(),
 				"detail":  ffmpeg.OutputOf(err),
 				"seq":     seq,
@@ -579,7 +652,7 @@ func (a *App) ExportVideo(mode string, start, end float64) (string, error) {
 			return
 		}
 
-		runtime.EventsEmit(a.ctx, EventExportDone, map[string]interface{}{"seq": seq, "result": result})
+		a.emit(EventExportDone, map[string]interface{}{"seq": seq, "result": result})
 	}()
 
 	return "started", nil
@@ -648,7 +721,12 @@ func (a *App) ApplyUpdateAndRestart() error { return a.Updates.Apply([]string{"a
 
 // OpenURL 在系统默认浏览器中打开指定链接。
 func (a *App) OpenURL(targetURL string) {
-	if a.ctx != nil && targetURL != "" {
-		runtime.BrowserOpenURL(a.ctx, targetURL)
+	if a.ctx == nil || targetURL == "" {
+		return
+	}
+	if desktop := application.Get(); desktop != nil {
+		if err := desktop.Browser.OpenURL(targetURL); err != nil {
+			a.logErrorf("打开外部链接失败: %v", err)
+		}
 	}
 }

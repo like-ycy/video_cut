@@ -67,13 +67,26 @@ jobs:
         run: |
           # 版本跟 go.mod 走，不再用 @latest：CLI 与模块版本漂移时
           # 生成的前端绑定与 go.sum 里的运行时不匹配，出错点只在构建末尾。
-          wails_version="$(cd go && go list -m -f '{{.Version}}' github.com/wailsapp/wails/v2)"
+          wails_version="$(cd go && go list -m -f '{{.Version}}' github.com/wailsapp/wails/v3)"
           [ -n "$wails_version" ] || { echo "无法从 go.mod 读出 wails 版本"; exit 1; }
-          go install "github.com/wailsapp/wails/v2/cmd/wails@${wails_version}"
+          go install "github.com/wailsapp/wails/v3/cmd/wails3@${wails_version}"
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
       - name: Verify shared update core
         run: node tools/verify-update-core.mjs
+
+      # wailsjs 刻意入库，保证前端可脱离 wails 单独 npm ci && npm run build。
+      # 这里用同一版本的 CLI 重新生成并与仓库内容比对，防止 Go 接口改了却忘了提交绑定。
+      - name: Verify Wails bindings
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          ( cd go && wails3 generate bindings -f '-tags production' -clean=true -ts -i -d frontend/wailsjs )
+          if [ -n "$(git status --porcelain -- go/frontend/wailsjs)" ]; then
+            echo "go/frontend/wailsjs 与 Go 接口不一致，请在本地执行 wails3 task common:generate:bindings 并提交" >&2
+            git status --short -- go/frontend/wailsjs >&2
+            exit 1
+          fi
 
       - name: Build (macOS)
         if: runner.os == 'macOS'
