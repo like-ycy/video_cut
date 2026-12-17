@@ -43,7 +43,7 @@ export default function ExportOverlay({
   return (
     <Dialog open onOpenChange={(nextOpen) => !nextOpen && onClose()}>
       <DialogContent
-        className="max-w-[420px]"
+        className="max-w-[420px] grid-cols-1"
         onPointerDownOutside={(event) => event.preventDefault()}
         onEscapeKeyDown={(event) => event.preventDefault()}
       >
@@ -82,7 +82,7 @@ function Running({
   onCancel: () => void
 }) {
   return (
-    <div>
+    <div className="min-w-0">
       <h3 className="text-sm font-medium text-foreground">
         {mode === 'exact' ? '正在精准导出…' : percent === null ? '正在极速导出…' : '正在重编码所选片段…'}
       </h3>
@@ -129,7 +129,7 @@ function Success({
     Math.abs(result.actualDuration - (result.requestedEnd - result.requestedStart)) > 0.6
 
   return (
-    <div>
+    <div className="min-w-0">
       <div className="flex items-center gap-2">
         <span className="flex h-6 w-6 items-center justify-center rounded-full bg-success-soft text-success ">
           <Check className="h-4 w-4" />
@@ -137,7 +137,7 @@ function Success({
         <h3 className="text-sm font-medium text-foreground">导出完成</h3>
       </div>
 
-      <dl className="mt-4 space-y-2 text-xs">
+      <dl className="mt-4 min-w-0 space-y-2 text-xs">
         <Row label="输出文件" value={result.outputName} mono />
         <Row
           label="请求范围"
@@ -161,7 +161,7 @@ function Success({
       )}
 
       {result.warnings && result.warnings.length > 0 && (
-        <p className="mt-2 text-xs text-foreground">{result.warnings.join('；')}</p>
+        <p className="mt-2 break-words text-xs text-foreground">{result.warnings.join('；')}</p>
       )}
 
       <div className="mt-5 flex justify-end gap-2">
@@ -207,7 +207,7 @@ function Failed({
   onRetryExact: () => void
 }) {
   return (
-    <div>
+    <div className="min-w-0">
       <div className="flex items-center gap-2">
         <span className="flex h-6 w-6 items-center justify-center rounded-full bg-danger-soft text-danger">
           <CircleAlert className="h-4 w-4" />
@@ -215,7 +215,7 @@ function Failed({
         <h3 className="text-sm font-medium text-foreground">裁剪失败</h3>
       </div>
 
-      <p className="mt-3 text-xs leading-5 text-foreground">{failure.message}</p>
+      <p className="mt-3 break-words text-xs leading-5 text-foreground">{failure.message}</p>
 
       {failure.detail && (
         <div className="mt-3">
@@ -259,9 +259,9 @@ function Failed({
 
 function Row({ label, value, mono = false }: { label: string; value: string; mono?: boolean }) {
   return (
-    <div className="flex items-center justify-between gap-3">
-      <dt className="shrink-0 text-muted">{label}</dt>
-      <dd className={`truncate text-foreground ${mono ? 'font-mono' : ''}`} title={value}>
+    <div className="flex min-w-0 items-center justify-between gap-3">
+      <dt className="shrink-0 whitespace-nowrap text-muted">{label}</dt>
+      <dd className={`min-w-0 truncate text-right text-foreground ${mono ? 'font-mono' : ''}`} title={value}>
         {value}
       </dd>
     </div>
